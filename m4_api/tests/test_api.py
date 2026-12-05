@@ -312,3 +312,59 @@ def test_generated_start_admin_must_choose_name_and_password(client, db, monkeyp
         assert "admin-eigenes-pw" not in str(entry["details"])
     finally:
         db.execute("UPDATE m4.users SET is_active = true WHERE id = ANY(%s)", (active_admins,))
+
+
+
+# ---------------------------------------------------------------- Loeschen
+
+def test_delete_user_without_traces_is_removed(client, admin_token, db):
+    r = client.post("/api/users", headers=auth(admin_token), json={"username": "nie-aktiv", "password": "irgendwas-langes-1"})
+    uid = r.json()["id"]
+    r = client.delete(f"/api/users/{uid}", headers=auth(admin_token))
+    assert r.status_code == 200 and r.json() == {"deleted": "removed"}
+    assert db.execute("SELECT count(*) AS n FROM m4.users WHERE id = %s", (uid,)).fetchone()["n"] == 0
+    assert last_audit(db, "delete")["details"] == {"username": "nie-aktiv", "mode": "removed"}
+
+
+def test_delete_user_with_traces_is_anonymized(client, admin_token, db):
+    user = make_user(client, admin_token, "spurenleger", "analyst")         # Einrichtung schreibt ins Audit-Log
+    token = login(client, "spurenleger", "viewer-password-123").json()["access_token"]
+    r = client.delete(f"/api/users/{user['id']}", headers=auth(admin_token))
+    assert r.json() == {"deleted": "anonymized"}
+    row = db.execute("SELECT username, is_active, deleted_at FROM m4.users WHERE id = %s", (user["id"],)).fetchone()
+    assert row["username"] == f"geloescht-{user['id']}" and row["is_active"] is False and row["deleted_at"] is not None
+    assert client.get("/api/auth/me", headers=auth(token)).status_code == 401          # sofort abgemeldet
+    assert login(client, "spurenleger", "viewer-password-123").status_code == 401
+    assert "spurenleger" not in [u["username"] for u in client.get("/api/users", headers=auth(admin_token)).json()]
+    # Im Audit-Log bleibt der alte Name stehen, der Name ist wieder frei
+    assert db.execute("SELECT count(*) AS n FROM m4.audit_log WHERE username = 'spurenleger'").fetchone()["n"] >= 1
+    make_user(client, admin_token, "spurenleger", "viewer")
+    # Anonymisierte Konten lassen sich nicht wieder aktivieren oder erneut loeschen
+    assert client.patch(f"/api/users/{user['id']}", headers=auth(admin_token), json={"is_active": True}).status_code == 404
+    assert client.delete(f"/api/users/{user['id']}", headers=auth(admin_token)).status_code == 404
+
+
+def test_delete_user_protections(client, admin_token, db):
+    admin_id = db.execute("SELECT id FROM m4.users WHERE username = 'admin'").fetchone()["id"]
+    assert client.delete(f"/api/users/{admin_id}", headers=auth(admin_token)).status_code == 409      # sich selbst
+    viewer = make_user(client, admin_token, "darfnicht", "viewer")
+    token = login(client, "darfnicht", "viewer-password-123").json()["access_token"]
+    assert client.delete(f"/api/users/{admin_id}", headers=auth(token)).status_code == 403            # nur Admin
+    assert client.delete(f"/api/users/{viewer['id']}", headers=auth(admin_token)).status_code == 200
+
+
+def test_delete_recipient_keeps_delivery_log(client, admin_token, db):
+    r = client.post("/api/recipients", headers=auth(admin_token), json={
+        "name": "Weg damit", "channel": "webhook", "address": "https://hooks.example.invalid/x/geheim", "webhook_format": "slack"})
+    rid = r.json()["id"]
+    raw = db.execute("SELECT id FROM public.raw_items LIMIT 1").fetchone()
+    db.execute("""INSERT INTO m4.notification_log (match_id, risk_assessment_id, risk_level, recipient_id, channel)
+                  VALUES (1, 990001, 'high', %s, 'webhook')""", (rid,))
+    assert client.delete(f"/api/recipients/{rid}", headers=auth(admin_token)).status_code == 204
+    assert client.delete(f"/api/recipients/{rid}", headers=auth(admin_token)).status_code == 404
+    log = db.execute("SELECT recipient_id FROM m4.notification_log WHERE risk_assessment_id = 990001").fetchone()
+    assert log["recipient_id"] is None                                  # Versandnachweis bleibt
+    entry = last_audit(db, "delete")
+    assert entry["entity"] == "recipient" and "geheim" not in str(entry["details"])
+    db.execute("DELETE FROM m4.notification_log WHERE risk_assessment_id = 990001")
+    assert raw is None or raw["id"]

@@ -1,0 +1,5 @@
+asset_key,name,asset_type,criticality,internet_exposed,environment,owner_team,vendor,product,version,component_type,vendor_country,cpe23
+fw-01,Firewall Zentrale,firewall,5,true,production,IT-Security,Fortinet,FortiOS,7.2.4,firmware,US,
+web-01,Webserver Kundenportal,web_application,4,true,production,Entwicklung,Apache,Tomcat,9.0.85,application,US,
+web-01,Webserver Kundenportal,web_application,4,true,production,Entwicklung,Canonical,Ubuntu Linux,22.04,operating_system,GB,
+ctr-01,Container-Host Automatisierung,container_host,3,false,production,IT-Betrieb,n8n,n8n,1.70.0,container_image,DE,

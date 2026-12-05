@@ -84,11 +84,12 @@ CREATE TABLE m4.users (
     must_change_username boolean   NOT NULL DEFAULT false,
     locked_until       timestamptz,
     last_login_at      timestamptz,
+    deleted_at         timestamptz,                       -- geloescht, aber im Audit-Log referenziert: anonymisiert
     created_at         timestamptz NOT NULL DEFAULT now(),
     updated_at         timestamptz NOT NULL DEFAULT now()
 );
 
-COMMENT ON TABLE m4.users IS 'Benutzer der Weboberflaeche. Werden nie geloescht, nur deaktiviert (Audit-Log verweist darauf).';
+COMMENT ON TABLE m4.users IS 'Benutzer der Weboberflaeche. Loeschen: ohne Spuren endgueltig, sonst anonymisiert (deleted_at), weil das Audit-Log nur angehaengt wird.';
 COMMENT ON COLUMN m4.users.password_hash IS 'Nur gehasht (argon2 oder bcrypt), niemals Klartext.';
 COMMENT ON COLUMN m4.users.token_version IS 'Steht im JWT. Erhoehen bei Passwortwechsel, Rollenwechsel oder Deaktivierung: alte Tokens werden ungueltig.';
 COMMENT ON COLUMN m4.users.must_change_password IS 'Startpasswort (Zufall oder vom Admin vergeben): bis zur Aenderung sind alle anderen Endpunkte gesperrt.';
@@ -140,6 +141,11 @@ CREATE TABLE m4.recipients (
     timing           text        NOT NULL DEFAULT 'immediate'
         CONSTRAINT recipients_timing_check CHECK (timing IN ('immediate', 'daily', 'weekly')),
     notify_resolved  boolean     NOT NULL DEFAULT false,
+    -- Zustaendigkeit: leer (alle NULL) = alle Systeme. Sonst Treffer auf einem dieser Systeme (asset_key aus dem
+    -- Inventar), Systemarten oder Teams (owner_team). Keine Fremdschluessel auf M3, asset_key bleibt beim CSV-Import stabil.
+    scope_asset_keys  text[]     CHECK (cardinality(scope_asset_keys) > 0),
+    scope_asset_types text[]     CHECK (cardinality(scope_asset_types) > 0),
+    scope_owner_teams text[]     CHECK (cardinality(scope_owner_teams) > 0),
     is_active        boolean     NOT NULL DEFAULT true,
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now(),
@@ -155,6 +161,7 @@ COMMENT ON TABLE m4.recipients IS 'Ein Empfaenger = ein Kanal mit eigener Einste
 COMMENT ON COLUMN m4.recipients.webhook_url IS 'Geheimnis: in der Oberflaeche nur maskiert anzeigen, nie ins Audit-Log oder in Fehlermeldungen schreiben.';
 COMMENT ON COLUMN m4.recipients.webhook_format IS 'Bestimmt das JSON-Format der Nachricht (Teams, Discord, Slack und Mattermost erwarten unterschiedliche Felder).';
 COMMENT ON COLUMN m4.recipients.min_risk_level IS 'Benachrichtigt wird ab dieser Stufe (risk_rank >= m4.risk_rank(min_risk_level)).';
+COMMENT ON COLUMN m4.recipients.scope_asset_keys IS 'Nur Treffer auf diesen Systemen (asset_key). Zusammen mit den anderen scope_*-Spalten: einer muss passen.';
 COMMENT ON COLUMN m4.recipients.notify_resolved IS 'Auch Entwarnung senden, wenn ein gemeldeter Treffer in M3 erledigt ist (status = resolved).';
 
 CREATE INDEX recipients_group_id_idx ON m4.recipients (group_id);
@@ -185,7 +192,8 @@ CREATE TABLE m4.notification_log (
     risk_level         text        NOT NULL
         CHECK (risk_level IN ('critical', 'high', 'medium', 'low', 'info')),
     risk_rank          smallint    GENERATED ALWAYS AS (m4.risk_rank(risk_level)) STORED,
-    recipient_id       bigint      NOT NULL REFERENCES m4.recipients (id) ON DELETE RESTRICT,
+    -- NULL = Empfaenger wurde inzwischen geloescht (der Eintrag bleibt als Versandnachweis)
+    recipient_id       bigint      REFERENCES m4.recipients (id) ON DELETE SET NULL,
     channel            text        NOT NULL
         CHECK (channel IN ('email', 'telegram', 'webhook')),
     status             text        NOT NULL DEFAULT 'queued'

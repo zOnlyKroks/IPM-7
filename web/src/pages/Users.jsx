@@ -52,6 +52,25 @@ export default function Users() {
     }
   }
 
+  const [notice, setNotice] = useState(null)
+
+  async function remove(user) {
+    if (!window.confirm(`Benutzer „${user.username}“ löschen?\n\n`
+      + 'Hat die Person schon etwas geändert, wird das Konto anonymisiert statt entfernt: Das Änderungsprotokoll '
+      + 'bleibt so nachvollziehbar, das Konto ist danach gesperrt und der Name wieder frei.')) return
+    setActionError(null)
+    setNotice(null)
+    try {
+      const r = await api(`/api/users/${user.id}`, { method: 'DELETE' })
+      setNotice(r.deleted === 'removed'
+        ? `${user.username} wurde gelöscht.`
+        : `${user.username} wurde anonymisiert und gesperrt. Im Änderungsprotokoll bleibt der Name als Nachweis stehen.`)
+      reload()
+    } catch (err) {
+      setActionError(err)
+    }
+  }
+
   function resetPassword(user) {
     const password = window.prompt(`Neues Passwort für ${user.username} (mindestens 10 Zeichen):`)
     if (password) update(user, { password })
@@ -64,10 +83,11 @@ export default function Users() {
         <h1>Benutzer</h1>
         <p className="muted">
           Betrachter sehen alles, Analysten bearbeiten zusätzlich Meldungen, Administratoren verwalten das System.
-          Benutzer werden nicht gelöscht, sondern deaktiviert, damit das Änderungsprotokoll lesbar bleibt.
+          Wer nur vorübergehend nicht zugreifen soll, wird deaktiviert. Beim Löschen werden Konten mit Einträgen im Änderungsprotokoll anonymisiert, damit es nachvollziehbar bleibt.
         </p>
       </header>
       <ErrorBox error={error || actionError} />
+      {notice && <div className="alert alert-ok">{notice}</div>}
       <Card title="Neuer Benutzer"><NewUserForm onSaved={reload} /></Card>
       {data && (
         <div className="table-wrap">
@@ -96,6 +116,7 @@ export default function Users() {
                       ? <button className="btn btn-small btn-danger" onClick={() => update(u, { is_active: false },
                           `${u.username} deaktivieren? Die Person kann sich danach nicht mehr anmelden.`)}>Deaktivieren</button>
                       : <button className="btn btn-small" onClick={() => update(u, { is_active: true })}>Aktivieren</button>}
+                    {u.id !== me.id && <button className="btn btn-small btn-danger" onClick={() => remove(u)}>Löschen</button>}
                   </td>
                 </tr>
               ))}

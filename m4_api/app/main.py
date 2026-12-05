@@ -144,6 +144,24 @@ SCHEMA_UPGRADES = (
     END $$
     """,
     "ALTER TABLE m4.notification_log DROP COLUMN IF EXISTS rule_id",
+    # Loeschen: Benutzer mit Spuren werden anonymisiert, Versandnachweise geloeschter Empfaenger bleiben
+    "ALTER TABLE m4.users ADD COLUMN IF NOT EXISTS deleted_at timestamptz",
+    "ALTER TABLE m4.notification_log ALTER COLUMN recipient_id DROP NOT NULL",
+    """
+    DO $$
+    BEGIN
+        IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'notification_log_recipient_id_fkey' AND confdeltype <> 'n') THEN
+            ALTER TABLE m4.notification_log DROP CONSTRAINT notification_log_recipient_id_fkey;
+            ALTER TABLE m4.notification_log ADD CONSTRAINT notification_log_recipient_id_fkey
+                FOREIGN KEY (recipient_id) REFERENCES m4.recipients (id) ON DELETE SET NULL;
+        END IF;
+    END $$
+    """,
+    # Zustaendigkeit je Empfaenger (leer = alle Systeme)
+    """ALTER TABLE m4.recipients
+           ADD COLUMN IF NOT EXISTS scope_asset_keys text[] CHECK (cardinality(scope_asset_keys) > 0),
+           ADD COLUMN IF NOT EXISTS scope_asset_types text[] CHECK (cardinality(scope_asset_types) > 0),
+           ADD COLUMN IF NOT EXISTS scope_owner_teams text[] CHECK (cardinality(scope_owner_teams) > 0)""",
     "DROP TABLE IF EXISTS m4.notification_rules",
     # Automatische Regeln fuer den Bearbeitungsstatus (gleiche Definition wie in db/init/m4_initial.sql)
     """

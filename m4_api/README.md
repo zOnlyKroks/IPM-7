@@ -22,17 +22,18 @@ den Header `Authorization: Bearer <token>`. Interne Routen liegen ohne Praefix.
 | POST | `/api/auth/password` | viewer | `{"current_password", "new_password"}` -> neues Token, andere Sitzungen abgemeldet |
 | POST | `/api/auth/setup` | viewer | Erste Anmeldung mit Startpasswort: `{"new_password", "username"}` (Name nur beim Start-Admin) |
 | GET, POST | `/api/users` | admin | Benutzer auflisten, anlegen |
-| PATCH | `/api/users/{id}` | admin | Rolle, `is_active`, Passwort zuruecksetzen. Kein Loeschen |
+| PATCH | `/api/users/{id}` | admin | Rolle, `is_active`, Passwort zuruecksetzen |
+| DELETE | `/api/users/{id}` | admin | Ohne Spuren endgueltig loeschen, sonst anonymisieren (`geloescht-<id>`, gesperrt, aus der Liste). Nicht sich selbst, nicht den letzten aktiven Admin |
 | GET | `/api/sources?status=` | viewer | Quellen mit letztem Abruf (`last_fetch` aus `fetch_runs`) |
 | GET | `/api/sources/{id}` | viewer | Eine Quelle |
 | POST | `/api/sources` | admin | Quelle anlegen |
 | PATCH | `/api/sources/{id}` | admin | Aendern, aktivieren, sperren (`status`). Kein Loeschen |
 | GET | `/api/dashboard` | viewer | Kennzahlen fuer die Startseite und die wichtigsten offenen Treffer |
-| GET | `/api/reports` | viewer | Meldungen. Filter: `q` (Titel, Zusammenfassung, CVE), `category`, `trust_label`, `min_risk`, `affected`, `analyzed`, `status`, `source_id`; `sort` = `newest`, `risk`, `trust`; `limit`, `offset` |
-| GET | `/api/reports/progress` | viewer | Wie viele Meldungen uebersetzt und von M2 analysiert sind |
+| GET | `/api/reports` | viewer | Meldungen. Alle Meldungen, ob sie uns betreffen oder nicht. Filter: `q` (Titel, Zusammenfassung, CVE), `category`, `trust_label`, `min_risk` (ab Stufe), `risk` (genau diese Stufen, mehrfach, `none` = ohne Treffer), `affected`, `analyzed`, `status`, `source_id`; `sort` = `newest`, `risk`, `risk_asc`, `trust`; `limit` (bis 500), `offset` |
+| GET | `/api/reports/progress` | viewer | Stand der Pipeline, jede Meldung genau einmal: `analyzed`, `waiting_analysis`, `analysis_failed`, `translation_pending`, `translation_failed` (Summe = `total`) |
 | GET | `/api/reports/{id}` | viewer | Meldung mit `dates` (erstmals bekannt), Zusammenfassung, Trust-Begruendung, Entitaeten, Cluster, Widerspruechen, CVE-Fakten, Treffern (inkl. Empfehlung und Belegen) und Status |
 | PUT | `/api/reports/{id}/status` | analyst | Bearbeitungsstatus `{"status", "note"}` |
-| GET | `/api/findings` | viewer | Offene Treffer (`m3.findings_current`). Filter: `q`, `min_risk`, `asset_id`, `origin` (`report`/`inventory`), `status`, `overdue`; `sort` = `risk`, `deadline`, `newest` |
+| GET | `/api/findings` | viewer | Offene Treffer (`m3.findings_current`). Filter: `q`, `min_risk`, `risk` (genau, mehrfach), `asset_id`, `origin` (`report`/`inventory`), `status` (auch `todo`), `overdue`; `sort` = `risk`, `risk_asc`, `deadline`, `newest`; `limit` bis 500 |
 | GET | `/api/findings/{match_id}` | viewer | Ein Treffer, auch erledigte (`m3.findings_history`) |
 | PUT | `/api/findings/{match_id}/status` | analyst | Status eines Inventarfunds. Treffer zu einer Meldung: 409, Status ueber die Meldung setzen |
 | GET | `/api/assets` | viewer | Inventar (`m3.assets_overview`) |
@@ -42,8 +43,10 @@ den Header `Authorization: Bearer <token>`. Interne Routen liegen ohne Praefix.
 | POST | `/api/suppressions` | analyst | `{"match_id", "reason"}`: Treffer als Fehlalarm markieren, M3 schliesst ihn sofort |
 | DELETE | `/api/suppressions/{id}` | analyst | Markierung aufheben, der naechste Lauf gleicht wieder ab |
 | POST | `/api/run-now` | analyst | Startet sofort einen Lauf in n8n (Webhook `run-now`, siehe unten). Antwort 202 |
-| GET, POST | `/api/recipients` | admin | Empfaenger mit eigener Regel: `name`, `audience`, `channel` (`email`, `telegram`, `webhook`), `address`, `webhook_format`, `min_risk_level`, `timing`, `notify_resolved`. Webhook-URL nur maskiert in Antworten |
-| PATCH | `/api/recipients/{id}` | admin | Aendern; Kanalwechsel nur mit neuer `address`; `is_active` statt Loeschen |
+| GET, POST | `/api/recipients` | admin | Empfaenger mit eigener Regel: `name`, `audience`, `channel` (`email`, `telegram`, `webhook`), `address`, `webhook_format`, `min_risk_level`, `timing`, `notify_resolved`, Zustaendigkeit `scope_asset_keys`, `scope_asset_types`, `scope_owner_teams` (alle leer = alle Systeme). Webhook-URL nur maskiert in Antworten |
+| PATCH | `/api/recipients/{id}` | admin | Aendern; Kanalwechsel nur mit neuer `address`; `is_active` zum voruebergehenden Abschalten |
+| DELETE | `/api/recipients/{id}` | admin | Endgueltig loeschen; Versandnachweise bleiben (`notification_log.recipient_id` wird NULL) |
+| GET | `/api/findings/{match_id}/recipients` | admin | Wer bei diesem Treffer benachrichtigt wuerde (aktiv, Stufe erreicht, System in der Zustaendigkeit) |
 | POST | `/api/recipients/{id}/test` | admin | Testnachricht senden. 502 mit verstaendlicher Meldung (ohne URL oder Token), wenn der Versand scheitert |
 | GET, POST | `/api/status-rules` | admin | Automatische Regeln: Bedingungen `min_age_amount` + `min_age_unit` (`days`, `weeks`, `months`, `years`) + `age_basis` (`first_known`, `report`), `max_trust`, `trust_labels`, `categories`, `affected`; `from_status` (`new`/`open`), `target_status`, `schedule` |
 | PATCH, DELETE | `/api/status-rules/{id}` | admin | Aendern (null leert eine Bedingung, mindestens eine bleibt) oder loeschen |
@@ -131,7 +134,7 @@ M3 wird ausschliesslich ueber die Views `m3.findings_current`, `m3.findings_hist
 |---|---|
 | `users` | Anmeldung, Rollen `admin`, `analyst`, `viewer` |
 | `recipient_groups` | Die drei festen Zielgruppen der Empfehlungstexte (`it_security`, `management`, `executive`) |
-| `recipients` | Empfaenger = ein Kanal mit eigener Regel: ab welcher Risikostufe, sofort/taeglich/woechentlich, Entwarnung |
+| `recipients` | Empfaenger = ein Kanal mit eigener Regel: ab welcher Risikostufe, sofort/taeglich/woechentlich, Entwarnung, Zustaendigkeit (Systeme, Systemarten, Teams) |
 | `status_rules` | Automatische Regeln fuer den Bearbeitungsstatus von Meldungen |
 | `report_dates` (Sicht) | Seit wann der Sachverhalt einer Meldung bekannt ist (fruehestes Datum aus Meldung, CVE, KEV, Cluster, Ereignis) |
 | `notification_log` | Versandprotokoll (im Arbeitspaket `notifications`) |

@@ -1,14 +1,18 @@
 import { Link, useSearchParams } from 'react-router-dom'
-import { Empty, ErrorBox, Loading, Pagination, RiskBadge, StatusBadge, useApi, useUrlFilters } from '../components/ui.jsx'
-import { ACTION, RISK, RISK_LEVELS, STATUS, deadlineText, label } from '../labels.js'
+import {
+  Empty, ErrorBox, ListHead, Loading, Pagination, REFRESH_MS, RiskBadge, RiskSelect, StatusBadge, useApi, useUrlFilters,
+} from '../components/ui.jsx'
+import { ACTION, STATUS, deadlineText, label } from '../labels.js'
 import { SearchBox } from './Reports.jsx'
 
-const LIMIT = 50
+const DEFAULT_LIMIT = 50
 
 export default function Findings() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const [filters, setFilters] = useUrlFilters(searchParams, setSearchParams, { sort: 'risk' })
-  const { data, error, loading } = useApi('/api/findings', { ...filters, limit: LIMIT })
+  const [filters, setFilters] = useUrlFilters(searchParams, setSearchParams, { sort: 'risk', limit: String(DEFAULT_LIMIT) })
+  const limit = Number(filters.limit) || DEFAULT_LIMIT
+  const { data, error, loading } = useApi('/api/findings', { ...filters, limit }, { refreshMs: REFRESH_MS })
+  const pagination = data && <Pagination total={data.total} limit={limit} offset={data.offset} onChange={(offset) => setFilters({ offset })} />
 
   return (
     <>
@@ -21,10 +25,7 @@ export default function Findings() {
 
       <div className="toolbar">
         <SearchBox value={filters.q} onSearch={(q) => setFilters({ q })} placeholder="CVE, System oder Software" />
-        <select value={filters.min_risk || ''} onChange={(e) => setFilters({ min_risk: e.target.value })} aria-label="Risiko">
-          <option value="">Alle Risiken</option>
-          {RISK_LEVELS.map((l) => <option key={l} value={l}>ab {RISK[l]}</option>)}
-        </select>
+        <RiskSelect filters={filters} setFilters={setFilters} />
         <select value={filters.origin || ''} onChange={(e) => setFilters({ origin: e.target.value })} aria-label="Herkunft">
           <option value="">Meldungen und Inventar</option>
           <option value="report">Nur aus Meldungen</option>
@@ -42,6 +43,7 @@ export default function Findings() {
         </label>
         <select value={filters.sort} onChange={(e) => setFilters({ sort: e.target.value })} aria-label="Sortierung">
           <option value="risk">Höchstes Risiko zuerst</option>
+          <option value="risk_asc">Niedrigstes Risiko zuerst</option>
           <option value="deadline">Früheste Frist zuerst</option>
           <option value="newest">Neueste Bewertung zuerst</option>
         </select>
@@ -49,6 +51,11 @@ export default function Findings() {
 
       <ErrorBox error={error} />
       {loading && !data && <Loading />}
+      {data && (
+        <ListHead total={data.total} limit={limit} offset={data.offset} noun="offene Treffer" onLimit={(n) => setFilters({ limit: n })}>
+          {pagination}
+        </ListHead>
+      )}
       {data && (data.items.length === 0 ? (
         <Empty>Keine offenen Treffer für diese Auswahl.</Empty>
       ) : (
@@ -77,7 +84,7 @@ export default function Findings() {
           </table>
         </div>
       ))}
-      {data && <Pagination total={data.total} limit={LIMIT} offset={data.offset} onChange={(offset) => setFilters({ offset })} />}
+      {pagination}
     </>
   )
 }

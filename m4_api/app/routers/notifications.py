@@ -28,6 +28,15 @@ Channel = Literal["email", "telegram", "webhook"]
 Timing = Literal["immediate", "daily", "weekly"]
 RiskLevel = Literal["critical", "high", "medium", "low", "info"]
 WebhookFormat = Literal["teams", "discord", "slack", "mattermost", "generic"]
+AssetType = Literal["server", "firewall", "vpn_gateway", "client", "mail_server", "database", "web_application",
+                    "container_host", "network_device", "other"]
+SCOPES = ("scope_asset_keys", "scope_asset_types", "scope_owner_teams")
+
+
+def _scope_list(values: list | None) -> list | None:
+    """Leere Liste = keine Einschraenkung (NULL), doppelte und leere Eintraege entfernen."""
+    cleaned = sorted({v.strip() for v in values or [] if v and v.strip()})
+    return cleaned or None
 
 ADDRESS_COLUMN = {"email": "email", "telegram": "telegram_chat_id", "webhook": "webhook_url"}
 ADDRESS_RULES = {
@@ -37,6 +46,7 @@ ADDRESS_RULES = {
 }
 
 COLUMNS = """r.id, r.name, g.audience, r.channel, r.email, r.telegram_chat_id, r.webhook_url, r.webhook_format,
+             r.scope_asset_keys, r.scope_asset_types, r.scope_owner_teams,
              r.min_risk_level, r.timing, r.notify_resolved, r.is_active, r.created_at, r.updated_at"""
 SELECT = f"SELECT {COLUMNS} FROM m4.recipients r JOIN m4.recipient_groups g ON g.id = r.group_id"
 
@@ -85,6 +95,10 @@ class RecipientIn(BaseModel):
     min_risk_level: RiskLevel = "high"
     timing: Timing = "immediate"
     notify_resolved: bool = False
+    # Zustaendigkeit; alle leer = alle Systeme
+    scope_asset_keys: list[str] | None = Field(default=None, max_length=500)
+    scope_asset_types: list[AssetType] | None = None
+    scope_owner_teams: list[str] | None = Field(default=None, max_length=100)
 
 
 class RecipientUpdate(BaseModel):
@@ -97,6 +111,9 @@ class RecipientUpdate(BaseModel):
     timing: Timing | None = None
     notify_resolved: bool | None = None
     is_active: bool | None = None
+    scope_asset_keys: list[str] | None = Field(default=None, max_length=500)
+    scope_asset_types: list[AssetType] | None = None
+    scope_owner_teams: list[str] | None = Field(default=None, max_length=100)
 
     @model_validator(mode="after")
     def _channel_needs_address(self):
@@ -124,6 +141,7 @@ def create_recipient(body: RecipientIn, request: Request, admin: dict = Depends(
             ADDRESS_COLUMN[body.channel]: body.address,
             "webhook_format": body.webhook_format if body.channel == "webhook" else "generic",
             "min_risk_level": body.min_risk_level, "timing": body.timing, "notify_resolved": body.notify_resolved,
+            **{k: _scope_list(getattr(body, k)) for k in SCOPES},
         }
         rid = conn.execute(
             f"INSERT INTO m4.recipients ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))}) RETURNING id",
@@ -136,7 +154,9 @@ def create_recipient(body: RecipientIn, request: Request, admin: dict = Depends(
 @router.patch("/recipients/{recipient_id}")
 def update_recipient(recipient_id: int, body: RecipientUpdate, request: Request,
                      admin: dict = Depends(require_role("admin")), conn: psycopg.Connection = Depends(get_conn)) -> dict:
-    changes = body.model_dump(exclude_none=True)
+    # Zustaendigkeit: gesendete Liste ersetzt die alte, leere Liste oder null = alle Systeme
+    scope_changes = {k: _scope_list(v) for k, v in body.model_dump(exclude_unset=True).items() if k in SCOPES}
+    changes = {k: v for k, v in body.model_dump(exclude_none=True).items() if k not in SCOPES}
     with conn.transaction():
         old = conn.execute(SELECT + " WHERE r.id = %s FOR UPDATE OF r", (recipient_id,)).fetchone()
         if old is None:
@@ -146,6 +166,9 @@ def update_recipient(recipient_id: int, body: RecipientUpdate, request: Request,
         for key in ("name", "min_risk_level", "timing", "notify_resolved", "is_active"):
             if key in changes and changes[key] != old[key]:
                 updates[key] = changes[key]
+        for key, value in scope_changes.items():
+            if value != old[key]:
+                updates[key] = value
         if "audience" in changes and changes["audience"] != old["audience"]:
             updates["group_id"] = _group_id(conn, changes["audience"])
         if "address" in changes:
@@ -162,7 +185,7 @@ def update_recipient(recipient_id: int, body: RecipientUpdate, request: Request,
         conn.execute(f"UPDATE m4.recipients SET {', '.join(f'{c} = %s' for c in updates)} WHERE id = %s",
                      [*updates.values(), recipient_id])
 
-        details = audit.diff(old, {k: v for k, v in changes.items() if k not in ("address",)})
+        details = audit.diff(old, {**{k: v for k, v in changes.items() if k not in ("address",)}, **scope_changes})
         if any(col in updates for col in ADDRESS_COLUMN.values()):
             # Adresse: Webhook-URL nie im Klartext, E-Mail und Telegram-ID duerfen rein
             new_address = changes["address"]
@@ -203,3 +226,51 @@ def send_test(recipient_id: int, request: Request, admin: dict = Depends(require
     if error:
         raise HTTPException(status_code=502, detail=error)
     return {"ok": True, "detail": f"Testnachricht an {row['name']} verschickt"}
+
+
+@router.delete("/recipients/{recipient_id}", status_code=204)
+def delete_recipient(recipient_id: int, request: Request, admin: dict = Depends(require_role("admin")),
+                     conn: psycopg.Connection = Depends(get_conn)) -> None:
+    """Endgueltig loeschen. Versandnachweise in notification_log bleiben (recipient_id wird NULL)."""
+    with conn.transaction():
+        row = conn.execute(SELECT + " WHERE r.id = %s FOR UPDATE OF r", (recipient_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Empfaenger nicht gefunden")
+        conn.execute("DELETE FROM m4.recipients WHERE id = %s", (recipient_id,))
+        out = _out(row)
+        audit.write(conn, request, admin, "delete", "recipient", recipient_id,
+                    {"name": out["name"], "channel": out["channel"], "address": out["address"]})
+
+
+# ---------------------------------------------------------------- Wer wuerde benachrichtigt?
+
+TARGETS_QUERY = SELECT + """
+ WHERE r.is_active
+   AND m4.risk_rank(%(level)s) >= m4.risk_rank(r.min_risk_level)
+   AND (num_nonnulls(r.scope_asset_keys, r.scope_asset_types, r.scope_owner_teams) = 0
+        OR %(asset_key)s = ANY (r.scope_asset_keys)
+        OR %(asset_type)s = ANY (r.scope_asset_types)
+        OR %(owner_team)s = ANY (r.scope_owner_teams))
+ ORDER BY r.name"""
+
+
+def recipients_for(conn: psycopg.Connection, finding: dict) -> list[dict]:
+    """Empfaenger fuer einen Treffer: aktiv, Risikostufe erreicht, und das System liegt in ihrer Zustaendigkeit.
+    finding braucht risk_level, asset_key, asset_type, owner_team. Wird von /notify genutzt."""
+    return conn.execute(TARGETS_QUERY, {k: finding.get(k) for k in ("asset_key", "asset_type", "owner_team")}
+                        | {"level": finding["risk_level"]}).fetchall()
+
+
+@router.get("/findings/{match_id}/recipients")
+def finding_recipients(match_id: int, _: dict = Depends(require_role("admin")),
+                       conn: psycopg.Connection = Depends(get_conn)) -> list[dict]:
+    """Wer bei diesem Treffer benachrichtigt wuerde (Vorschau der Zustaendigkeiten, Adressen maskiert wie ueberall)."""
+    finding = conn.execute(
+        """SELECT f.risk_level, f.asset_key, a.asset_type, a.owner_team
+             FROM m3.findings_history f JOIN m3.assets_overview a ON a.asset_id = f.asset_id
+            WHERE f.match_id = %s""", (match_id,)).fetchone()
+    if finding is None:
+        raise HTTPException(status_code=404, detail="Treffer nicht gefunden")
+    if finding["risk_level"] is None:
+        return []
+    return [_out(r) for r in recipients_for(conn, finding)]

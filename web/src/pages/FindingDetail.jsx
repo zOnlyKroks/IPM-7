@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useAuth } from '../auth.jsx'
 import { Link, useParams } from 'react-router-dom'
 import FalsePositive from '../components/FalsePositive.jsx'
 import StatusEditor from '../components/StatusEditor.jsx'
@@ -14,6 +15,21 @@ const RESOLVED_REASON = {
   asset_deactivated: 'System außer Betrieb',
   advisory_changed: 'Meldung geändert',
   suppressed: 'Als Fehlalarm markiert',
+}
+
+// Wer bei diesem Treffer benachrichtigt wuerde (Zustaendigkeit und Risikostufe der Empfaenger), nur fuer Admins
+function WouldNotify({ matchId }) {
+  const { data, error } = useApi(`/api/findings/${matchId}/recipients`)
+  if (error) return <ErrorBox error={error} />
+  if (!data) return <Loading />
+  if (data.length === 0) {
+    return <p className="muted small">Niemand: kein aktiver Empfänger ist für dieses System und diese Risikostufe eingetragen.</p>
+  }
+  return (
+    <ul className="small plain-list">
+      {data.map((r) => <li key={r.id}><strong>{r.name}</strong> <span className="muted">· {r.channel === 'webhook' ? r.webhook_format : r.channel}</span></li>)}
+    </ul>
+  )
 }
 
 function ScoreBreakdown({ breakdown, score }) {
@@ -54,6 +70,7 @@ function ScoreBreakdown({ breakdown, score }) {
 export default function FindingDetail() {
   const { id } = useParams()
   const { data: f, error, loading, reload } = useApi(`/api/findings/${id}`)
+  const { can } = useAuth()
   const [audience, setAudience] = useState('it_security')
 
   if (loading && !f) return <Loading />
@@ -153,6 +170,13 @@ export default function FindingDetail() {
             )}
             <FalsePositive finding={f} onChanged={reload} />
           </Card>
+
+          {can('admin') && (
+            <Card title="Wer wird benachrichtigt?">
+              <WouldNotify matchId={f.match_id} />
+              <p className="muted small"><Link to="/notifications">Empfänger und Zuständigkeiten bearbeiten</Link></p>
+            </Card>
+          )}
 
           <Card title="Betroffenes System">
             <dl className="facts">

@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import AnalysisProgress from '../components/AnalysisProgress.jsx'
 import RunNow from '../components/RunNow.jsx'
-import { Card, Empty, ErrorBox, Loading, RiskBadge, StatusBadge, useApi } from '../components/ui.jsx'
+import { Card, Empty, ErrorBox, Loading, REFRESH_MS, RiskBadge, StatusBadge, useApi } from '../components/ui.jsx'
 import { ACTION, RISK, RISK_LEVELS, deadlineText, label } from '../labels.js'
 
 function Stat({ value, title, to, tone }) {
@@ -15,9 +15,10 @@ function Stat({ value, title, to, tone }) {
 }
 
 export default function Dashboard() {
-  const { data, error, loading, reload } = useApi('/api/dashboard')
+  // Laufend aktualisieren: neue Meldungen und Analysen kommen im Hintergrund dazu
+  const { data, error, loading, reload } = useApi('/api/dashboard', null, { refreshMs: REFRESH_MS })
   if (loading && !data) return <Loading />
-  if (error) return <ErrorBox error={error} />
+  if (error && !data) return <ErrorBox error={error} />
 
   const levels = data.findings_by_level
   const totalFindings = RISK_LEVELS.reduce((sum, level) => sum + levels[level], 0)

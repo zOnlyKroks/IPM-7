@@ -32,7 +32,7 @@ def data():
         cur = conn.execute(sql, params)
         return cur.fetchone() if cur.description else None
 
-    for role in ("analyst", "viewer"):
+    for role in ("analyst", "viewer", "admin"):
         q("INSERT INTO m4.users (username, password_hash, role) VALUES (%s, %s, %s)",
           f"m4test-{role}-{N}", security.hash_password(PASSWORD), role)
 
@@ -98,6 +98,7 @@ def data():
 
     yield ids
 
+    conn.execute("DELETE FROM m4.recipients WHERE name LIKE %s", (f"% {N}",))
     conn.execute("DELETE FROM m4.item_status WHERE raw_item_id = ANY(%s) OR match_id = ANY(%s)",
                  ([ids["hit"], ids["other"], ids["plain"], ids["waiting"]], [ids["m_report"], ids["m_inventory"]]))
     conn.execute("""DELETE FROM m3.evidence WHERE risk_assessment_id IN
@@ -269,3 +270,66 @@ def test_dashboard_counts_only_open_work(client, analyst, viewer, data):
 
     assert client.put(url, json={"status": "in_progress"}, headers=analyst).status_code == 200
     assert counts()[0] == critical
+
+
+def test_exact_risk_filter_and_ascending_sort(client, viewer, data):
+    q = {"q": str(N)}
+    exact = lambda **kw: set(ids_of(client.get("/api/reports", params={**q, **kw}, headers=viewer)))  # noqa: E731
+    assert exact(risk="critical") == {data["hit"]}
+    assert exact(risk="high") == set()                     # "ab Hoch" wuerde die kritische Meldung enthalten
+    assert data["hit"] not in exact(risk="none") and data["plain"] in exact(risk="none")
+    assert exact(risk=["critical", "none"]) == {data["hit"], data["other"], data["plain"], data["waiting"]}
+    # Niedrigstes Risiko zuerst: Meldungen mit Treffer vor denen ohne, die kritische also zuerst (einzige mit Treffer)
+    assert ids_of(client.get("/api/reports", params={**q, "sort": "risk_asc"}, headers=viewer))[0] == data["hit"]
+    f = client.get("/api/findings", params={"q": f"m4-test-fw-{N}", "sort": "risk_asc"}, headers=viewer).json()["items"]
+    assert [x["risk_level"] for x in f] == sorted([x["risk_level"] for x in f], key=["info", "low", "medium", "high", "critical"].index)
+    only_high = client.get("/api/findings", params={"q": f"m4-test-fw-{N}", "risk": "high"}, headers=viewer).json()["items"]
+    assert {x["risk_level"] for x in only_high} <= {"high"}
+
+
+def test_progress_stages_add_up(client, viewer):
+    p = client.get("/api/reports/progress", headers=viewer).json()
+    stages = ("analyzed", "waiting_analysis", "analysis_failed", "translation_pending", "translation_failed")
+    assert sum(p[k] for k in stages) == p["total"] and p["waiting_analysis"] >= 1
+    d = client.get("/api/dashboard", headers=viewer).json()["reports"]
+    assert all(d[k] == p[k] for k in ("total", *stages))
+
+
+
+def test_recipients_by_responsibility(client, data):
+    """Wer fuer welches System zustaendig ist: nur die passenden Empfaenger wuerden benachrichtigt."""
+    admin = token(client, "admin")
+    def add(name, **extra):
+        body = {"name": f"{name} {N}", "channel": "email", "address": f"{name.lower()}@example.invalid", "min_risk_level": "low", **extra}
+        r = client.post("/api/recipients", headers=admin, json=body)
+        assert r.status_code == 201, r.text
+        return r.json()
+    alle = add("Alle")
+    firewall = add("Firewall", scope_asset_types=["firewall"])
+    genau = add("Genau", scope_asset_keys=[f"m4-test-fw-{N}", "  "])          # leere Eintraege werden verworfen
+    vpn = add("Vpn", scope_asset_keys=["vpn-gibt-es-nicht"], scope_asset_types=["vpn_gateway"])
+    team = add("Team", scope_owner_teams=["Netzwerk"])
+    nur_kritisch_vpn = add("Vpnkritisch", scope_asset_types=["vpn_gateway"], min_risk_level="critical")
+    aus = add("Aus")
+    client.patch(f"/api/recipients/{aus['id']}", headers=admin, json={"is_active": False})
+    assert genau["scope_asset_keys"] == [f"m4-test-fw-{N}"]
+
+    def names(match_id):
+        r = client.get(f"/api/findings/{match_id}/recipients", headers=admin)
+        assert r.status_code == 200, r.text
+        return {x["name"].rsplit(" ", 1)[0] for x in r.json() if x["name"].endswith(f" {N}")}
+
+    assert names(data["m_report"]) == {"Alle", "Firewall", "Genau"}      # Firewall, kritisch
+    assert names(data["m_inventory"]) == {"Alle", "Firewall", "Genau"}   # Firewall, hoch
+    # Zustaendigkeit leeren = wieder alle Systeme
+    r = client.patch(f"/api/recipients/{vpn['id']}", headers=admin,
+                     json={"scope_asset_keys": [], "scope_asset_types": None})
+    assert r.status_code == 200 and r.json()["scope_asset_keys"] is None and r.json()["scope_asset_types"] is None
+    assert "Vpn" in names(data["m_report"])
+    # Ungueltige Systemart
+    bad = client.post("/api/recipients", headers=admin, json={"name": f"x {N}", "channel": "email",
+                      "address": "x@example.invalid", "scope_asset_types": ["toaster"]})
+    assert bad.status_code == 422
+    # Nur Admins sehen die Zustaendigkeiten
+    assert client.get(f"/api/findings/{data['m_report']}/recipients", headers=token(client, "viewer")).status_code == 403
+    assert team["scope_owner_teams"] == ["Netzwerk"] and nur_kritisch_vpn["min_risk_level"] == "critical"

@@ -256,10 +256,19 @@ a.stat:hover { border-color: var(--primary); text-decoration: none; }
 /* ------------------------------------------------ Analyse-Fortschritt */
 
 .progress { display: flex; flex-direction: column; gap: 6px; }
-.progress-compact { margin-top: 10px; max-width: 560px; }
+.progress-compact { margin-top: 10px; max-width: 760px; }
 .progress-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 0.9rem; }
 .progress-bar { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
 .progress-bar span { display: block; height: 100%; background: var(--primary); transition: width 0.3s; }
+.progress-bar.stacked { display: flex; }
+.progress-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.progress-legend .legend-dot { display: inline-block; vertical-align: middle; }
+.stage-done { background: var(--primary) !important; }
+.stage-waiting { background: var(--low-bg) !important; box-shadow: inset 0 0 0 1px var(--low); }
+.stage-translating { background: var(--info) !important; opacity: 0.45; }
+.stage-failed { background: var(--critical) !important; }
+.list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.list-head .pagination { margin-top: 0; }
 
 /* ------------------------------------------------ Meldungen */
 
@@ -337,12 +346,37 @@ a.stat:hover { border-color: var(--primary); text-decoration: none; }
 .false-positive textarea { margin-bottom: 8px; }
 code { font-size: 0.85em; background: var(--surface-2); padding: 1px 4px; border-radius: 3px; }
 
+/* ------------------------------------------------ Inventar */
+
+.file-drop {
+  border: 2px dashed var(--border); border-radius: 8px; padding: 22px; text-align: center; cursor: pointer;
+  background: var(--surface-2); color: var(--text);
+}
+.file-drop:hover, .file-drop.over { border-color: var(--primary); }
+.file-drop.has-file { border-style: solid; border-color: var(--primary); }
+.check-summary { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.92rem; margin: 6px 0; }
+.csv-check { display: flex; flex-direction: column; gap: 10px; }
+.preview { max-height: 260px; overflow: auto; }
+.preview p { padding: 6px 12px; margin: 0; }
+.help summary { cursor: pointer; color: var(--primary); font-size: 0.9rem; }
+.help[open] summary { margin-bottom: 8px; }
+.alert-info { background: var(--low-bg); color: var(--text); }
+.steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 14px; }
+.steps li > input, .steps li > select { display: block; margin: 6px 0; width: 100%; max-width: 520px; }
+.steps li > .file-drop { margin: 6px 0 8px; max-width: 520px; }
+.command { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; background: var(--surface-2); border-radius: 6px; padding: 8px 10px; }
+.command code { background: none; padding: 0; white-space: pre-wrap; word-break: break-all; flex: 1; font-size: 0.82rem; }
+
 /* ------------------------------------------------ Benachrichtigungen */
 
 .who-gets { margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .who-gets div { display: grid; grid-template-columns: 90px 1fr; gap: 10px; align-items: start; }
 .who-gets dd { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .recipient-form .check.span-2 { grid-column: 1 / -1; }
+.scope-picker { grid-column: 1 / -1; margin-bottom: 12px; }
+.scope-systems { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; max-height: 180px; overflow-y: auto; padding-left: 178px; }
+.plain-list { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 860px) { .scope-systems { padding-left: 0; } }
 
 /* ------------------------------------------------ Automatik */
 

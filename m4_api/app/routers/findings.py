@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from .. import audit
 from ..db import get_conn
 from ..deps import current_user, require_role
-from .reports import RISK_LEVELS, ItemStatus, RiskLevel, StatusUpdate
+from .reports import PROGRESS_QUERY, RISK_LEVELS, ItemStatus, RiskLevel, StatusUpdate
 
 router = APIRouter(prefix="/api", tags=["findings"])
 
@@ -36,6 +36,7 @@ TODO_EXPR = f"{STATUS_EXPR} IN ('new', 'in_progress')"
 
 ORDER = {
     "risk": "f.risk_score DESC, f.deadline_at ASC NULLS LAST",
+    "risk_asc": "f.risk_score ASC, f.deadline_at ASC NULLS LAST",
     "deadline": "f.deadline_at ASC NULLS LAST, f.risk_score DESC",
     "newest": "f.assessed_at DESC",
 }
@@ -45,13 +46,14 @@ ORDER = {
 def list_findings(
     q: str | None = Query(default=None, max_length=200, description="Suche in Titel, CVE, System und Software"),
     min_risk: RiskLevel | None = None,
+    risk: list[RiskLevel] | None = Query(default=None, description="Genau diese Stufen, mehrfach moeglich"),
     asset_id: int | None = None,
     origin: Literal["report", "inventory"] | None = Query(default=None, description="Treffer zu Meldung oder Inventarfund"),
     status: ItemStatus | Literal["todo"] | None = Query(
         default=None, description="Bearbeitungsstatus; todo = neu oder in Bearbeitung"),
     overdue: bool = Query(default=False, description="Nur Treffer mit abgelaufener Frist"),
-    sort: Literal["risk", "deadline", "newest"] = "risk",
-    limit: int = Query(default=50, ge=1, le=200),
+    sort: Literal["risk", "risk_asc", "deadline", "newest"] = "risk",
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     _: dict = Depends(current_user),
     conn: psycopg.Connection = Depends(get_conn),
@@ -66,6 +68,9 @@ def list_findings(
         where.append("array_position(%(levels)s::text[], f.risk_level) <= %(min_rank)s")
         params["levels"] = list(RISK_LEVELS)
         params["min_rank"] = RISK_LEVELS.index(min_risk) + 1
+    if risk:
+        where.append("f.risk_level = ANY(%(risk)s)")
+        params["risk"] = list(risk)
     if asset_id:
         where.append("f.asset_id = %(asset_id)s")
         params["asset_id"] = asset_id
@@ -164,17 +169,10 @@ def dashboard(_: dict = Depends(current_user), conn: psycopg.Connection = Depend
         """SELECT count(*) FILTER (WHERE coalesce(r.published_at, r.fetched_at) > now() - interval '24 hours') AS last_24h,
                   count(*) FILTER (WHERE coalesce(r.published_at, r.fetched_at) > now() - interval '7 days')   AS last_7d,
                   count(*) FILTER (WHERE ts.trust_label = 'CONTRADICTORY'
-                                     AND coalesce(r.published_at, r.fetched_at) > now() - interval '7 days') AS contradictory_7d,
-                  -- Fortschritt der Pipeline: uebersetzt (M1), analysiert (M2), fehlgeschlagen (M2)
-                  count(*)                                                               AS total,
-                  count(*) FILTER (WHERE r.translation_status = 'pending')               AS translation_pending,
-                  count(sm.raw_item_id)                                                  AS analyzed,
-                  count(*) FILTER (WHERE sm.raw_item_id IS NULL AND pf.raw_item_id IS NOT NULL) AS analysis_failed,
-                  max(sm.analyzed_at)                                                    AS last_analyzed_at
-             FROM public.raw_items r
-             LEFT JOIN m2.trust_scores ts ON ts.raw_item_id = r.id
-             LEFT JOIN m2.summaries sm    ON sm.raw_item_id = r.id
-             LEFT JOIN (SELECT DISTINCT raw_item_id FROM m2.processing_failures) pf ON pf.raw_item_id = r.id""").fetchone()
+                                     AND coalesce(r.published_at, r.fetched_at) > now() - interval '7 days') AS contradictory_7d
+             FROM public.raw_items r LEFT JOIN m2.trust_scores ts ON ts.raw_item_id = r.id""").fetchone()
+    # Fortschritt der Pipeline: gleiche Zahlen wie /api/reports/progress
+    reports.update(conn.execute(PROGRESS_QUERY).fetchone())
     sources = conn.execute(
         """SELECT count(*) FILTER (WHERE s.status = 'active')                         AS active,
                   count(*) FILTER (WHERE s.status = 'active' AND fr.status = 'failed') AS failing

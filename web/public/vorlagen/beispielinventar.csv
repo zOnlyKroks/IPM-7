@@ -1,0 +1,21 @@
+asset_key,name,asset_type,criticality,internet_exposed,environment,owner_team,vendor,product,version,component_type,vendor_country
+fw-01,Firewall Zentrale,firewall,5,true,production,IT-Security,Fortinet,FortiOS,6.2.0,firmware,US
+fw-02,Firewall Rechenzentrum,firewall,5,true,production,IT-Security,Palo Alto Networks,PAN-OS,9.0.0,firmware,US
+vpn-01,VPN-Gateway Homeoffice,vpn_gateway,5,true,production,IT-Security,Ivanti,Connect Secure,9.1,firmware,US
+lb-01,Load Balancer,network_device,4,true,production,Netzwerk,F5,BIG-IP Local Traffic Manager,13.1.0,firmware,US
+sw-01,Kernswitch,network_device,4,false,production,Netzwerk,Cisco,IOS XE,16.3,firmware,US
+web-01,Webserver Firmenseite,server,4,true,production,Web,Apache,HTTP Server,2.4.49,application,US
+web-02,Kundenportal,web_application,4,true,production,Web,Apache,Struts,2.3.30,application,US
+web-03,Reverse Proxy,server,4,true,production,Web,F5,nginx_open_source,1.24.0,application,US
+cms-01,Webseite CMS,web_application,3,true,production,Marketing,Drupal,Drupal,7.57,application,US
+shop-01,Altes Webshop-System,web_application,3,true,production,Vertrieb,PHP,PHP,5.3.8,application,US
+mail-01,Mailserver,mail_server,5,true,production,IT-Betrieb,Microsoft,Exchange Server,2016,application,US
+wiki-01,Wiki,web_application,3,true,production,Entwicklung,Atlassian,Confluence Server,7.12.2,application,AU
+app-01,Anwendungsserver ERP,server,4,false,production,Fachabteilung,Oracle,WebLogic Server,12.2.1.3.0,application,US
+ci-01,Build-Server,server,3,false,production,Entwicklung,Jenkins,Jenkins,2.138,application,US
+esx-01,Virtualisierungshost,container_host,5,false,production,IT-Betrieb,VMware,ESXi,6.7,operating_system,US
+vc-01,vCenter,server,4,false,production,IT-Betrieb,VMware,vCenter Server,6.7,application,US
+db-01,Logging-Datenbank,database,3,false,production,IT-Betrieb,Elastic,Elasticsearch,1.4.2,application,US
+file-01,Dateiserver Linux,server,2,false,production,IT-Betrieb,GNU,Bash,4.3,application,US
+cl-01,Entwickler-Notebooks,client,2,false,production,Entwicklung,Mozilla,Firefox,121.0,application,US
+cl-02,Buero-Clients,client,2,false,production,IT-Betrieb,Google,Chrome,120.0.6099.71,application,US

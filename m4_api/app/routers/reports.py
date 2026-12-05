@@ -63,6 +63,8 @@ SELECT r.id,
 ORDER = {
     "newest": "coalesce(r.published_at, r.fetched_at) DESC, r.id DESC",
     "risk": "f.risk_rank ASC NULLS LAST, f.max_risk_score DESC NULLS LAST, coalesce(r.published_at, r.fetched_at) DESC",
+    # Niedrigstes Risiko zuerst; Meldungen ohne Treffer ans Ende
+    "risk_asc": "f.risk_rank DESC NULLS LAST, f.max_risk_score ASC NULLS LAST, coalesce(r.published_at, r.fetched_at) DESC",
     "trust": "ts.trust_score DESC NULLS LAST, coalesce(r.published_at, r.fetched_at) DESC",
 }
 
@@ -78,12 +80,14 @@ def list_reports(
     category: Category | None = None,
     trust_label: TrustLabel | None = None,
     min_risk: RiskLevel | None = Query(default=None, description="Nur Meldungen mit Treffern ab dieser Stufe"),
+    risk: list[RiskLevel | Literal["none"]] | None = Query(
+        default=None, description="Genau diese Stufen (schlimmster offener Treffer); none = ohne Treffer. Mehrfach moeglich"),
     affected: bool | None = Query(default=None, description="true = nur Meldungen mit offenen Treffern"),
     analyzed: bool | None = Query(default=None, description="true = nur von M2 analysierte Meldungen, false = nur wartende"),
     status: ItemStatus | None = None,
     source_id: int | None = None,
-    sort: Literal["newest", "risk", "trust"] = "newest",
-    limit: int = Query(default=50, ge=1, le=200),
+    sort: Literal["newest", "risk", "risk_asc", "trust"] = "newest",
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     _: dict = Depends(current_user),
     conn: psycopg.Connection = Depends(get_conn),
@@ -104,6 +108,12 @@ def list_reports(
     if min_risk:
         where.append("f.risk_rank <= %(min_rank)s")
         params["min_rank"] = RISK_LEVELS.index(min_risk) + 1
+    if risk:
+        exact = ["f.risk_rank = ANY(%(ranks)s)"] if any(r != "none" for r in risk) else []
+        params["ranks"] = [RISK_LEVELS.index(r) + 1 for r in risk if r != "none"]
+        if "none" in risk:
+            exact.append("f.raw_item_id IS NULL")
+        where.append("(" + " OR ".join(exact) + ")")
     if affected is True:
         where.append("f.raw_item_id IS NOT NULL")
     elif affected is False:
@@ -126,19 +136,29 @@ def list_reports(
     return {"total": total, "limit": limit, "offset": offset, "items": rows}
 
 
+# Wo jede Meldung in der Pipeline steht: Uebersetzung (M1) -> KI-Analyse (M2). Jede Meldung zaehlt genau einmal:
+# total = analyzed + waiting_analysis + analysis_failed + translation_pending + translation_failed
+PROGRESS_QUERY = """
+SELECT count(*)                                                                                      AS total,
+       count(sm.raw_item_id)                                                                         AS analyzed,
+       count(*) FILTER (WHERE sm.raw_item_id IS NULL AND r.translation_status = 'pending')           AS translation_pending,
+       count(*) FILTER (WHERE sm.raw_item_id IS NULL AND r.translation_status = 'failed')            AS translation_failed,
+       count(*) FILTER (WHERE sm.raw_item_id IS NULL AND r.translation_status IN ('done', 'not_needed')
+                          AND pf.raw_item_id IS NOT NULL)                                            AS analysis_failed,
+       count(*) FILTER (WHERE sm.raw_item_id IS NULL AND r.translation_status IN ('done', 'not_needed')
+                          AND pf.raw_item_id IS NULL)                                                AS waiting_analysis,
+       max(sm.analyzed_at)                                                                           AS last_analyzed_at
+  FROM public.raw_items r
+  LEFT JOIN m2.summaries sm           ON sm.raw_item_id = r.id
+  LEFT JOIN m2.processing_failures pf ON pf.raw_item_id = r.id
+"""
+
+
 # Muss vor /{raw_item_id} stehen, sonst wird "progress" als ID gelesen.
 @router.get("/progress")
 def analysis_progress(_: dict = Depends(current_user), conn: psycopg.Connection = Depends(get_conn)) -> dict:
     """Wie viele Meldungen M1 uebersetzt und M2 analysiert hat."""
-    return conn.execute(
-        """SELECT count(*)                                                    AS total,
-                  count(*) FILTER (WHERE r.translation_status = 'pending')    AS translation_pending,
-                  count(sm.raw_item_id)                                       AS analyzed,
-                  count(*) FILTER (WHERE sm.raw_item_id IS NULL AND pf.raw_item_id IS NOT NULL) AS analysis_failed,
-                  max(sm.analyzed_at)                                         AS last_analyzed_at
-             FROM public.raw_items r
-             LEFT JOIN m2.summaries sm ON sm.raw_item_id = r.id
-             LEFT JOIN m2.processing_failures pf ON pf.raw_item_id = r.id""").fetchone()
+    return conn.execute(PROGRESS_QUERY).fetchone()
 
 
 @router.get("/{raw_item_id}")

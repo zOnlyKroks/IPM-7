@@ -1,6 +1,7 @@
 """Benutzerverwaltung (nur Admin). Benutzer werden nie geloescht, nur deaktiviert."""
 from __future__ import annotations
 
+import secrets
 from typing import Literal
 
 import psycopg
@@ -32,7 +33,8 @@ class UserUpdate(BaseModel):
 
 @router.get("")
 def list_users(_: dict = Depends(require_role("admin")), conn: psycopg.Connection = Depends(get_conn)) -> list[dict]:
-    return conn.execute(f"SELECT {USER_COLUMNS} FROM m4.users ORDER BY lower(username)").fetchall()
+    # Anonymisierte (geloeschte) Benutzer erscheinen nicht mehr
+    return conn.execute(f"SELECT {USER_COLUMNS} FROM m4.users WHERE deleted_at IS NULL ORDER BY lower(username)").fetchall()
 
 
 @router.post("", status_code=201)
@@ -58,7 +60,8 @@ def update_user(user_id: int, body: UserUpdate, request: Request, admin: dict = 
                 conn: psycopg.Connection = Depends(get_conn)) -> dict:
     changes = body.model_dump(exclude_unset=True, exclude_none=True)
     with conn.transaction():
-        old = conn.execute(f"SELECT {USER_COLUMNS} FROM m4.users WHERE id = %s FOR UPDATE", (user_id,)).fetchone()
+        old = conn.execute(f"SELECT {USER_COLUMNS} FROM m4.users WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                           (user_id,)).fetchone()
         if old is None:
             raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
 
@@ -95,3 +98,42 @@ def update_user(user_id: int, body: UserUpdate, request: Request, admin: dict = 
         ).fetchone()
         audit.write(conn, request, admin, "update", "user", user_id, details)
     return row
+
+
+@router.delete("/{user_id}")
+def delete_user(user_id: int, request: Request, admin: dict = Depends(require_role("admin")),
+                conn: psycopg.Connection = Depends(get_conn)) -> dict:
+    """Loescht einen Benutzer. Hat er Spuren hinterlassen (Audit-Log, Bearbeitungsstatus, Regeln), wird er anonymisiert:
+    das Audit-Log ist nur zum Anhaengen und bleibt nachvollziehbar (dort steht der alte Name als Schnappschuss)."""
+    if user_id == admin["id"]:
+        raise HTTPException(status_code=409, detail="Das eigene Konto kann nicht geloescht werden")
+    with conn.transaction():
+        old = conn.execute(f"SELECT {USER_COLUMNS} FROM m4.users WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                           (user_id,)).fetchone()
+        if old is None:
+            raise HTTPException(status_code=404, detail="Benutzer nicht gefunden")
+        if old["role"] == "admin" and old["is_active"]:
+            others = conn.execute(
+                "SELECT count(*) AS n FROM (SELECT 1 FROM m4.users WHERE role = 'admin' AND is_active AND id <> %s FOR UPDATE) a",
+                (user_id,)).fetchone()["n"]
+            if others == 0:
+                raise HTTPException(status_code=409, detail="Der letzte aktive Admin kann nicht geloescht werden")
+        referenced = conn.execute(
+            """SELECT EXISTS (SELECT 1 FROM m4.audit_log WHERE user_id = %(id)s)
+                   OR EXISTS (SELECT 1 FROM m4.item_status WHERE updated_by = %(id)s)
+                   OR EXISTS (SELECT 1 FROM m4.status_rules WHERE created_by = %(id)s) AS used""",
+            {"id": user_id}).fetchone()["used"]
+        if referenced:
+            conn.execute(
+                """UPDATE m4.users
+                      SET username = 'geloescht-' || id, password_hash = %s, role = 'viewer', is_active = false,
+                          deleted_at = now(), token_version = token_version + 1, failed_login_count = 0, locked_until = NULL,
+                          must_change_password = false, must_change_username = false
+                    WHERE id = %s""",
+                (security.hash_password(secrets.token_urlsafe(32)), user_id))
+            mode = "anonymized"
+        else:
+            conn.execute("DELETE FROM m4.users WHERE id = %s", (user_id,))
+            mode = "removed"
+        audit.write(conn, request, admin, "delete", "user", user_id, {"username": old["username"], "mode": mode})
+    return {"deleted": mode}

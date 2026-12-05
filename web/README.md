@@ -12,6 +12,8 @@ Weboberflaeche (React + Vite) und Reverse-Proxy (nginx). Einziger Dienst, der na
 | `src/labels.js` | Deutsche Bezeichnungen fuer alle Codes aus M2, M3 und M4, Datumsformate |
 | `src/components/` | Layout mit Navigation, Badges, Statuswechsel, Seitenwechsel |
 | `src/pages/` | Eine Datei je Seite: Uebersicht, Meldungen, Meldungsdetail, Betroffene Systeme, Trefferdetail, Inventar, Quellen, Benutzer, Konto |
+| `src/inventoryCsv.js` | Vorpruefung der Inventar-CSV im Browser (Pflichtspalten, Vorschau, welche Systeme neu sind oder deaktiviert werden) |
+| `public/vorlagen/` | Downloads auf der Inventarseite: leere Vorlage und Beispielfirma (Kopie von `m3_risk/demo/beispielinventar.csv`, bei Aenderungen dort mitziehen) |
 | `src/styles.css` | Ein Stylesheet, Farben nur ueber Variablen in `:root`, heller und dunkler Modus |
 | `Dockerfile` | Stufe 1 baut mit Node, Stufe 2 liefert den Build mit nginx aus (kein Node im laufenden Container) |
 | `nginx.conf` | Weiterleitung `/api/`, React-Routen, Caching, Sicherheits-Header |

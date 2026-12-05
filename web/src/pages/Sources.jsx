@@ -9,14 +9,21 @@ const EMPTY = {
   is_primary_source: false, is_priority: false, fetch_interval_minutes: 30,
 }
 
-function FetchStatus({ run }) {
+// Diese Quellen liefern keine Meldungen, sondern Fakten je CVE (cve_facts): CVSS, KEV, EPSS, betroffene Pakete.
+// M1 zaehlt bei ihnen geaenderte Werte als "neu".
+const FACT_CONNECTORS = new Set(['nvd', 'cisa_kev', 'epss', 'osv'])
+const number = new Intl.NumberFormat('de-DE')
+
+function FetchStatus({ run, connector }) {
   if (!run) return <span className="muted">noch nie abgerufen</span>
   const tone = { success: 'good', failed: 'bad', running: 'warn' }[run.status]
   const text = { success: 'erfolgreich', failed: 'fehlgeschlagen', running: 'läuft' }[run.status]
+  const facts = FACT_CONNECTORS.has(connector)
+  const count = `${number.format(run.items_new)} ${facts ? 'Werte aktualisiert' : (run.items_new === 1 ? 'neue Meldung' : 'neue Meldungen')}`
   return (
     <>
       <span className={`dot dot-${tone}`} /> {text}
-      <div className="muted small">{formatDate(run.started_at)}{run.status === 'success' && ` · ${run.items_new} neu`}</div>
+      <div className="muted small">{formatDate(run.started_at)}{run.status === 'success' && ` · ${count}`}</div>
       {run.error_message && <div className="small tone-bad clamp" title={run.error_message}>{run.error_message}</div>}
     </>
   )
@@ -136,10 +143,15 @@ export default function Sources() {
                   <td>
                     {label(SOURCE_TYPE, s.source_type)}
                     <div className="muted small">{label(CONNECTOR, s.connector)}{s.language && ` · ${s.language}`}{s.is_primary_source && ' · Primärquelle'}</div>
+                    {FACT_CONNECTORS.has(s.connector) && (
+                      <div className="muted small" title="Liefert Fakten je CVE (z. B. CVSS, aktive Ausnutzung, EPSS) für Bewertung und Abgleich, keine Nachrichten">
+                        Faktenquelle, keine Meldungen
+                      </div>
+                    )}
                   </td>
                   <td>{Math.round(s.trust_weight * 100)} %</td>
                   <td><span className={`badge source-${s.status}`}>{label(SOURCE_STATUS, s.status)}</span></td>
-                  <td><FetchStatus run={s.last_fetch} /></td>
+                  <td><FetchStatus run={s.last_fetch} connector={s.connector} /></td>
                   {isAdmin && (
                     <td className="actions">
                       <button className="btn btn-small" onClick={() => setEditing(s)}>Bearbeiten</button>
