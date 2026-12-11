@@ -91,8 +91,9 @@ Konzept, nicht in den Prototyp.
   (M2 füllt `version_text` bisher nicht). Höchste Stufe `high`. Bei `ATTACK` ohne CVE zählt der Angriff als Ausnutzung
   (Wert = Trust-Score der Meldung).
 - **Weg 5 (Hersteller):** **ein Treffer je Asset**, auch wenn mehrere Komponenten des Herstellers betroffen sind
-  (wie eine Gruppe im Task-Manager). Die Komponenten stehen in `match_details.components` (`id`, `name`, `version`)
-  und `component_count`, damit die Oberfläche sie aufklappen kann. Eigene Wertung, höchstens `medium`, Maßnahme
+  (wie eine Gruppe im Task-Manager). Die Komponenten stehen in den View-Spalten `grouped_components`
+  (`[{"id", "name", "version"}]`, höchstens 50) und `grouped_component_count` (Gesamtzahl), damit die Oberfläche
+  den Treffer als Gruppe zeigen und aufklappen kann. Eigene Wertung, höchstens `medium`, Maßnahme
   `review_vendor_dependency`.
 - Ohne CVE ist `cve_id` leer und `match_key = raw:<raw_item_id>` (auch für Fehlalarme).
 
@@ -131,6 +132,7 @@ Gleiche Spalten, aber inklusive erledigter Treffer (`status = resolved`). Für V
 | `factor_breakdown` | Beitrag jedes Faktors zum Score (JSON), für die Begründung in der UI |
 | `assessed_at` | Zeitpunkt der Bewertung |
 | `immediate_notify` | `false` bei Inventarfunden unter `high` ohne KEV: nicht sofort benachrichtigen, nur Übersicht/Bericht |
+| `grouped_components`, `grouped_component_count` | Nur bei `vendor_exposure` (ein Treffer je Asset): betroffene Komponenten `[{"id", "name", "version"}]` (höchstens 50) und ihre Gesamtzahl, zum Aufklappen. Sonst `NULL` |
 | `recommendations` | JSON: `{"it_security": "...", "management": "...", "executive": "..."}` (Abschnitt 8b) |
 | `evidence` | JSON-Liste der Belege: `claim_key`, `claim_text`, `source_kind`, `raw_item_id`, `source_url` |
 
@@ -419,7 +421,7 @@ kein Meldungstext im Faktenpaket, Ollama nicht erreichbar, abgelehnte Antwort ->
 
 | An | Frage / Hinweis |
 |---|---|
-| M4 | Inventarfunde: geklärt in #8 (`immediate_notify`, `raw_item_id` in M4 nullable). Neu: Spalte `manual_checks` in den Views anzeigen. |
+| M4 | Inventarfunde: geklärt in #8 (`immediate_notify`, `raw_item_id` in M4 nullable). `manual_checks` wird angezeigt. Neu: `grouped_components` beim Herstellerbezug aufklappbar anzeigen. |
 | M1 | Erledigt: M1 fragt OSV zusätzlich je purl aus `m3.sbom_components` ab (nur lesend, Connector `osv`), der SBOM-Abgleich (Weg 2) findet damit auch Lücken ohne Meldung. |
 | M2 | Hinweis: Ältere Meldungen bekommen kein neues Trust-Score, wenn spätere Quellen sie bestätigen. M3 würde eine Aktualisierung automatisch übernehmen. |
 | M2 | Hinweis: `entities.version_text` wird bisher nicht befüllt, daher ist der Ersatzweg ohne CVE nur auf Produktebene möglich. |

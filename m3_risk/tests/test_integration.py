@@ -326,8 +326,11 @@ def test_inventory_scan_finds_known_cve_without_report(client, db):
     assert f["raw_item_id"] is None and f["title"].startswith("Bekannte Schwachstelle")
     assert f["url"] == f"https://nvd.nist.gov/vuln/detail/{CVE_INV}"
     assert f["risk_level"] in ("critical", "high")                         # KEV + Internet + sicher betroffen
-    assert "trust" in f["factor_breakdown"]["missing"]                     # ohne Meldung kein Trust-Score aus M2
-    assert {e["claim_key"] for e in f["evidence"]} >= {"affected_version", "asset", "cvss", "kev_listed"}
+    # Ohne Meldung gibt es keinen Trust-Score aus M2: es zaehlt das Vertrauensgewicht der Quelle (KEV vor NVD)
+    assert "trust" not in f["factor_breakdown"]["missing"]
+    assert f["factor_breakdown"]["factors"]["trust"]["inputs"]["trust_score"] == 0.95     # CISA KEV aus m1_seed
+    assert {e["claim_key"] for e in f["evidence"]} >= {"affected_version", "asset", "cvss", "kev_listed", "trust"}
+    assert any("Kein Meldungsbezug" in e["claim_text"] for e in f["evidence"] if e["claim_key"] == "trust")
 
 
 def test_inventory_finding_hidden_when_report_names_same_cve(client, db):

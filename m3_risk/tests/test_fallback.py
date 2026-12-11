@@ -152,6 +152,7 @@ def test_attack_without_cve_matches_by_product(env):
     assert len(rows) == 1
     f = rows[0]
     assert (f["asset_key"], f["cve_id"], f["match_method"], f["version_status"]) == ("fw-01", None, "name_only", "unknown")
+    assert f["grouped_components"] is None and f["grouped_component_count"] is None
     conf = conn.execute("SELECT confidence FROM m3.matches WHERE id = %s", (f["match_id"],)).fetchone()["confidence"]
     assert float(conf) == 0.6                                                       # Hersteller passt auch
     assert f["factor_breakdown"]["factors"]["exploitation"]["inputs"]["attack_report"] is True
@@ -193,6 +194,9 @@ def test_vendor_exposure_one_finding_per_asset(env):
     assert f["risk_level"] in ("medium", "low", "info")
     detail = conn.execute("SELECT match_details, match_key FROM m3.matches WHERE id = %s", (f["match_id"],)).fetchone()
     assert detail["match_details"]["component_count"] == 2
+    assert f["grouped_component_count"] == 2                                       # auch in der View fuer M4
+    assert sorted(c["name"] for c in f["grouped_components"]) == ["Exchange Server", "Windows Server"]
+    assert all({"id", "name", "version"} <= set(c) for c in f["grouped_components"])
     assert {c["name"] for c in detail["match_details"]["components"]} == {"Exchange Server", "Windows Server"}
     assert detail["match_key"] == f"raw:{ids['geo']}"
     ra = conn.execute("SELECT scoring_branch, action_code FROM m3.risk_assessments WHERE id = %s",

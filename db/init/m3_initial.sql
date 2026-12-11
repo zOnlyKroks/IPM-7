@@ -335,7 +335,13 @@ SELECT
        FROM m3.evidence e WHERE e.risk_assessment_id = ra.id) AS evidence,
     -- Inventarfunde (ohne Meldung) kommen in Mengen: sofort nur ab high oder bei KEV, sonst Uebersicht/Bericht
     (m.raw_item_id IS NOT NULL OR coalesce(ra.risk_level IN ('critical', 'high') OR ra.kev_listed, false))
-                                      AS immediate_notify
+                                      AS immediate_notify,
+    -- Herstellerbezug (Weg 5) ist ein Treffer je Asset: die betroffenen Komponenten zum Aufklappen in M4.
+    -- [{"id", "name", "version"}], hoechstens 50; die Gesamtzahl steht in grouped_component_count. Sonst NULL.
+    CASE WHEN m.match_method = 'vendor_exposure' THEN m.match_details -> 'components' END
+                                      AS grouped_components,
+    CASE WHEN m.match_method = 'vendor_exposure' THEN (m.match_details ->> 'component_count')::int END
+                                      AS grouped_component_count
 FROM m3.matches m
 JOIN m3.sbom_components c ON c.id = m.component_id
 JOIN m3.assets a          ON a.id = c.asset_id

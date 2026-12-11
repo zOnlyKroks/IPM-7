@@ -117,6 +117,9 @@ BEGIN
 
     -- Meldungstreffer duerfen immer sofort gemeldet werden (die Regeln in M4 entscheiden)
     ASSERT (SELECT bool_and(immediate_notify) FROM m3.findings_current);
+    -- Gruppierte Komponenten gibt es nur beim Herstellerbezug (vendor_exposure)
+    ASSERT (SELECT bool_and(grouped_components IS NULL AND grouped_component_count IS NULL) FROM m3.findings_history),
+           'grouped_components only for vendor_exposure';
 
     -- Inventarfund ohne Meldung: sofort nur ab high oder bei KEV
     INSERT INTO m3.matches(component_id,cve_id,match_key,match_method,confidence,version_status,is_direct,dependency_path)
