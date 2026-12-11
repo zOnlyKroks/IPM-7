@@ -39,7 +39,7 @@ bekannten Luecken, **Betroffene Systeme** ist danach also leer. Die Funde kommen
 
 ## 3a. Live: Container-Image hinzufuegen
 
-**Container-Images** → Image hinzufuegen:
+**Inventar** → Tab **Container-Images** → **Automatisch scannen** → Image hinzufuegen:
 - System: `Kundenportal (Container-Host)`
 - Registry: leer lassen, Image: `ghcr.io/christophetd/log4shell-vulnerable-app:latest` (oeffentlich, kein Login)
 
@@ -66,7 +66,7 @@ In der Oberflaeche: Uebersicht zeigt kritische Funde, Meldungen haben Zusammenfa
 1. **Quellen**: 12 Quellen (Behoerden, Fachpresse, Mastodon), letzter Abruf je Quelle
 2. **Meldungen**: Uebersetzung, Zusammenfassung, Trust-Score mit Begruendung
 3. **Inventar**: Muster GmbH mit 2 Container-Hosts, noch keine Funde
-4. **Container-Images**: Image live hinzufuegen (Abschnitt 3a), "Jetzt ausfuehren"
+4. **Inventar → Container-Images**: Image live hinzufuegen (Abschnitt 3a), "Jetzt ausfuehren"
 5. **Betroffene Systeme**: Log4Shell im Kundenportal mit Pfad Image -> Paket, Massnahme, Frist,
    Empfehlung je Zielgruppe und Belegen
 6. **Lagebericht**: Memo fuer Management und Geschaeftsfuehrung, drucken oder an die Empfaenger senden

@@ -1,8 +1,8 @@
 """Inventar-Import (CSV). Siehe README, Abschnitt 6.
 
-Eine Zeile = eine Software auf einem Asset. Der Import ist ein vollstaendiger Schnappschuss:
-was in der Datei fehlt, wird deaktiviert (nie geloescht). Alles oder nichts: bei einem Fehler
-wird nichts gespeichert und die Antwort listet alle fehlerhaften Zeilen.
+Eine Zeile = eine Software auf einem Asset. Was mit dem bisherigen Inventar passiert, das in der Datei
+fehlt, bestimmt der Modus (IMPORT_MODES): deaktivieren (Standard), loeschen oder unveraendert lassen.
+Alles oder nichts: bei einem Fehler wird nichts gespeichert und die Antwort listet alle fehlerhaften Zeilen.
 """
 from __future__ import annotations
 
@@ -22,6 +22,9 @@ COMPONENT_TYPES = {"operating_system", "application", "library", "container_imag
 REQUIRED = ("asset_key", "name", "asset_type", "criticality", "internet_exposed", "product")
 OPTIONAL = ("environment", "owner_team", "vendor", "version", "component_type", "vendor_country", "cpe23")
 ASSET_FIELDS = ("name", "asset_type", "criticality", "internet_exposed", "environment", "owner_team")
+
+# merge: nur ergaenzen, Fehlendes bleibt; deactivate: Fehlendes deaktivieren; delete: fehlende Systeme loeschen
+IMPORT_MODES = ("merge", "deactivate", "delete")
 
 _TRUE = {"true", "1", "yes", "ja", "y", "x"}
 _FALSE = {"false", "0", "no", "nein", "n", ""}
@@ -199,9 +202,67 @@ def naming_warnings(conn, inv: ParsedInventory) -> list[dict[str, Any]]:
     return warnings
 
 
-def apply_inventory(conn, inv: ParsedInventory) -> dict[str, int]:
-    """Schreibt den Schnappschuss. Muss innerhalb einer Transaktion aufgerufen werden."""
-    stats = {k: 0 for k in ("assets_created", "assets_updated", "assets_deactivated",
+def activate_assets(conn, asset_ids: list[int]) -> dict[str, Any]:
+    """Aktiviert deaktivierte Assets samt der Software, die zusammen mit ihnen deaktiviert wurde.
+    Muss innerhalb einer Transaktion aufgerufen werden. Treffer oeffnet der naechste /run."""
+    rows = conn.execute("SELECT id, asset_key, updated_at FROM m3.assets "
+                        "WHERE id = ANY(%s) AND NOT is_active ORDER BY id FOR UPDATE", (asset_ids,)).fetchall()
+    components = 0
+    for a in rows:
+        # Der Import deaktiviert Asset und Software in einer Transaktion, updated_at ist dann gleich.
+        # So bleibt Software aus, die schon vorher aus dem Inventar entfernt wurde.
+        n = conn.execute("UPDATE m3.sbom_components SET is_active = true WHERE asset_id = %s "
+                         "AND origin = 'manual' AND NOT is_active AND updated_at = %s",
+                         (a["id"], a["updated_at"])).rowcount
+        if n == 0:          # nicht ueber den Import deaktiviert: lieber alles aktivieren als ein leeres System
+            n = conn.execute("UPDATE m3.sbom_components SET is_active = true WHERE asset_id = %s "
+                             "AND origin = 'manual' AND NOT is_active "
+                             "AND NOT EXISTS (SELECT 1 FROM m3.sbom_components x WHERE x.asset_id = %s "
+                             "                AND x.origin = 'manual' AND x.is_active)",
+                             (a["id"], a["id"])).rowcount
+        components += n
+        conn.execute("UPDATE m3.assets SET is_active = true WHERE id = %s", (a["id"],))
+    return {"assets_activated": len(rows), "components_activated": components,
+            "asset_keys": [a["asset_key"] for a in rows]}
+
+
+def deactivate_assets(conn, asset_ids: list[int]) -> dict[str, Any]:
+    """Deaktiviert aktive Assets samt manueller Software, wie der Import. Muss innerhalb einer Transaktion
+    aufgerufen werden (gleiches updated_at, siehe activate_assets). Treffer schliesst der naechste /run."""
+    rows = conn.execute("UPDATE m3.assets SET is_active = false WHERE id = ANY(%s) AND is_active "
+                        "RETURNING id, asset_key", (asset_ids,)).fetchall()
+    components = conn.execute("UPDATE m3.sbom_components SET is_active = false WHERE asset_id = ANY(%s) "
+                              "AND origin = 'manual' AND is_active", ([r["id"] for r in rows],)).rowcount
+    return {"assets_deactivated": len(rows), "components_deactivated": components,
+            "asset_keys": sorted(r["asset_key"] for r in rows)}
+
+
+def delete_assets(conn, asset_ids: list[int]) -> dict[str, Any]:
+    """Loescht deaktivierte Assets endgueltig, mit Software, Treffern, Bewertungen, Fehlalarmen und Images.
+    Aktive Assets werden uebergangen. Muss innerhalb einer Transaktion aufgerufen werden.
+    deleted_match_ids: damit M4 seinen Bearbeitungsstatus dazu entfernen kann."""
+    rows = conn.execute("SELECT id, asset_key FROM m3.assets WHERE id = ANY(%s) AND NOT is_active "
+                        "ORDER BY id FOR UPDATE", (asset_ids,)).fetchall()
+    ids = [r["id"] for r in rows]
+    components = "(SELECT id FROM m3.sbom_components WHERE asset_id = ANY(%s))"
+    matches = [r["id"] for r in conn.execute(
+        f"SELECT id FROM m3.matches WHERE component_id IN {components}", (ids,)).fetchall()]
+    # Empfehlungen und Belege haengen per ON DELETE CASCADE an der Bewertung
+    conn.execute("DELETE FROM m3.risk_assessments WHERE match_id = ANY(%s)", (matches,))
+    conn.execute("DELETE FROM m3.matches WHERE id = ANY(%s)", (matches,))
+    conn.execute(f"DELETE FROM m3.suppressions WHERE component_id IN {components}", (ids,))
+    conn.execute("DELETE FROM m3.image_sources WHERE asset_id = ANY(%s)", (ids,))
+    conn.execute("DELETE FROM m3.sbom_components WHERE asset_id = ANY(%s)", (ids,))
+    conn.execute("DELETE FROM m3.assets WHERE id = ANY(%s)", (ids,))
+    return {"assets_deleted": len(ids), "matches_deleted": len(matches),
+            "asset_keys": [r["asset_key"] for r in rows], "deleted_match_ids": matches}
+
+
+def apply_inventory(conn, inv: ParsedInventory, mode: str = "deactivate") -> dict[str, Any]:
+    """Schreibt den Import. mode siehe IMPORT_MODES. Muss innerhalb einer Transaktion aufgerufen werden."""
+    if mode not in IMPORT_MODES:
+        raise ValueError(f"Unbekannter Import-Modus: {mode}")
+    stats: dict[str, Any] = {k: 0 for k in ("assets_created", "assets_updated", "assets_deactivated",
                             "components_created", "components_updated", "components_deactivated")}
     asset_ids: dict[str, int] = {}
 
@@ -228,9 +289,17 @@ def apply_inventory(conn, inv: ParsedInventory) -> dict[str, int]:
                  a["owner_team"], before["id"]))
             stats["assets_updated"] += 1
 
-    stats["assets_deactivated"] = conn.execute(
-        "UPDATE m3.assets SET is_active = false WHERE is_active AND NOT (asset_key = ANY(%s))",
-        (list(inv.assets),)).rowcount
+    removed: list[int] = []
+    if mode != "merge":
+        removed = [r["id"] for r in conn.execute(
+            "UPDATE m3.assets SET is_active = false WHERE is_active AND NOT (asset_key = ANY(%s)) RETURNING id",
+            (list(inv.assets),)).fetchall()]
+    if mode == "delete":
+        # nur die jetzt weggefallenen; frueher deaktivierte Systeme loescht man gezielt ueber /assets/delete
+        deleted = delete_assets(conn, removed)
+        stats |= {k: deleted[k] for k in ("assets_deleted", "matches_deleted", "deleted_match_ids")}
+    else:
+        stats["assets_deactivated"] = len(removed)
     # Manuelle Software deaktivierter Assets ebenfalls deaktivieren (SBOM-Komponenten bleiben unberuehrt,
     # zaehlen aber ueber die Views nicht mehr, solange das Asset inaktiv ist).
     stats["components_deactivated"] += conn.execute(
@@ -266,6 +335,8 @@ def apply_inventory(conn, inv: ParsedInventory) -> dict[str, int]:
                     (c["name"], c["vendor"], c["version"], c["component_type"], c["vendor_country"],
                      c["cpe23"], before["id"]))
                 stats["components_updated"] += 1
+        if mode == "merge":
+            continue
         stats["components_deactivated"] += conn.execute(
             "UPDATE m3.sbom_components SET is_active = false "
             "WHERE origin = 'manual' AND asset_id = %s AND is_active AND NOT (id = ANY(%s))",

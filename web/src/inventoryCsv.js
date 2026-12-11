@@ -94,6 +94,6 @@ export function checkInventory({ header, records }, currentAssets) {
     softwareCount: records.length,
     newSystems: [...systems].filter(([key]) => !known.has(key)).map(([, name]) => name),
     keptSystems: active.filter((a) => systems.has(a.asset_key)).length,
-    deactivated: active.filter((a) => !systems.has(a.asset_key)).map((a) => a.name),
+    missing: active.filter((a) => !systems.has(a.asset_key)).map((a) => a.name),
   }
 }

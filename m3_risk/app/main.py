@@ -11,7 +11,7 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Iterator, Literal
 
 import psycopg
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -21,7 +21,8 @@ from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 
 from . import config, images, pipeline, registry, secretbox
-from .inventory import CsvValidationError, apply_inventory, naming_warnings, parse_csv
+from .inventory import (CsvValidationError, activate_assets, apply_inventory, deactivate_assets, delete_assets,
+                        naming_warnings, parse_csv)
 from .sbom import SbomError, apply_sbom, default_image_ref, parse_cyclonedx
 from .risk import load_policy
 
@@ -79,7 +80,8 @@ def run() -> dict:
 
 
 @app.post("/import/assets", dependencies=[Depends(authorize)])
-async def import_assets(file: UploadFile = File(...)):
+async def import_assets(file: UploadFile = File(...),
+                        mode: Literal["merge", "deactivate", "delete"] = "deactivate"):
     name = (file.filename or "").lower()
     if not name.endswith(".csv") and (file.content_type or "").split(";")[0] not in CSV_TYPES:
         raise HTTPException(status_code=415, detail="CSV-Datei erwartet")
@@ -92,9 +94,40 @@ async def import_assets(file: UploadFile = File(...)):
         return JSONResponse(status_code=422, content={"detail": exc.message, "errors": exc.errors})
     with exclusive_db() as conn:
         with conn.transaction():
-            result = apply_inventory(conn, inventory)
+            result = apply_inventory(conn, inventory, mode)
             result["warnings"] = naming_warnings(conn, inventory)
             return result
+
+
+class AssetIds(BaseModel):
+    asset_ids: list[int] = Field(min_length=1, max_length=10000)
+
+
+@app.post("/assets/activate", dependencies=[Depends(authorize)])
+def activate(body: AssetIds) -> dict:
+    """Deaktivierte Assets wieder aktivieren. Schon aktive oder unbekannte IDs werden uebergangen."""
+    with exclusive_db() as conn:
+        with conn.transaction():
+            return activate_assets(conn, body.asset_ids)
+
+
+@app.post("/assets/deactivate", dependencies=[Depends(authorize)])
+def deactivate(body: AssetIds) -> dict:
+    """Aktive Assets deaktivieren. Schon deaktivierte oder unbekannte IDs werden uebergangen."""
+    with exclusive_db() as conn:
+        with conn.transaction():
+            return deactivate_assets(conn, body.asset_ids)
+
+
+@app.post("/assets/delete", dependencies=[Depends(authorize)])
+def delete(body: AssetIds) -> dict:
+    """Deaktivierte Assets endgueltig loeschen. Aktive Assets werden nie geloescht (409)."""
+    with exclusive_db() as conn:
+        with conn.transaction():
+            if conn.execute("SELECT 1 FROM m3.assets WHERE id = ANY(%s) AND is_active LIMIT 1",
+                            (body.asset_ids,)).fetchone():
+                raise HTTPException(status_code=409, detail="Nur deaktivierte Systeme koennen geloescht werden")
+            return delete_assets(conn, body.asset_ids)
 
 
 @app.post("/import/sbom", dependencies=[Depends(authorize)])

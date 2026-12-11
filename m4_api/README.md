@@ -37,7 +37,8 @@ den Header `Authorization: Bearer <token>`. Interne Routen liegen ohne Praefix.
 | GET | `/api/findings/{match_id}` | viewer | Ein Treffer, auch erledigte (`m3.findings_history`) |
 | PUT | `/api/findings/{match_id}/status` | analyst | Status eines Inventarfunds. Treffer zu einer Meldung: 409, Status ueber die Meldung setzen |
 | GET | `/api/assets` | viewer | Inventar (`m3.assets_overview`) |
-| POST | `/api/inventory/assets` | admin | Inventar-CSV (Datei), wird an M3 `/import/assets` weitergereicht. 422 mit `{"message", "errors": [{row, field, message}]}` |
+| POST | `/api/inventory/assets?mode=` | admin | Inventar-CSV (Datei), wird an M3 `/import/assets` weitergereicht. `mode` für Systeme, die in der Datei fehlen: `deactivate` (Standard), `delete`, `merge` (bleiben). 422 mit `{"message", "errors": [{row, field, message}]}` |
+| POST | `/api/inventory/assets/activate`, `/deactivate`, `/delete` | admin | `{"asset_ids": [..]}`: Systeme aktivieren, deaktivieren bzw. deaktivierte endgültig löschen (409, wenn eines aktiv ist) |
 | POST | `/api/inventory/sbom?asset_key=&image_ref=` | admin | CycloneDX-JSON an M3 `/import/sbom` |
 | GET | `/api/suppressions` | analyst | Als Fehlalarm markierte Treffer (von M3) |
 | POST | `/api/suppressions` | analyst | `{"match_id", "reason"}`: Treffer als Fehlalarm markieren, M3 schliesst ihn sofort |

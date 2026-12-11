@@ -5,7 +5,6 @@ import { Loading } from './components/ui.jsx'
 import Account from './pages/Account.jsx'
 import Assets from './pages/Assets.jsx'
 import Automation from './pages/Automation.jsx'
-import Images from './pages/Images.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import FindingDetail from './pages/FindingDetail.jsx'
 import Findings from './pages/Findings.jsx'
@@ -41,7 +40,7 @@ export default function App() {
         <Route path="findings/:id" element={<FindingDetail />} />
         <Route path="management-report" element={<ManagementReport />} />
         <Route path="assets" element={<Assets />} />
-        <Route path="images" element={<RequireAuth role="admin"><Images /></RequireAuth>} />
+        <Route path="images" element={<Navigate to="/assets?tab=sbom" replace />} />
         <Route path="sources" element={<Sources />} />
         <Route path="automation" element={<RequireAuth role="admin"><Automation /></RequireAuth>} />
         <Route path="notifications" element={<RequireAuth role="admin"><Notifications /></RequireAuth>} />

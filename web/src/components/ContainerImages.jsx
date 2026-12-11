@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
-import { Card, Empty, ErrorBox, Loading, useApi } from '../components/ui.jsx'
+import { Empty, ErrorBox, Loading, useApi } from './ui.jsx'
 import { formatDate } from '../labels.js'
 
 const STATUS = {
@@ -119,9 +119,10 @@ function CredentialsEditor({ item, onDone, onCancel }) {
   )
 }
 
-export default function Images() {
+// Automatische SBOM: beobachtete Container-Images (Teil der Seite Inventar).
+// onChanged: nach einem fertigen Scan oder einer Aenderung, damit das Inventar neu geladen wird.
+export default function ContainerImages({ assets, onChanged }) {
   const { data, error, loading, reload } = useApi('/api/images')
-  const assets = useApi('/api/assets')
   const [actionError, setActionError] = useState(null)
   const [editing, setEditing] = useState(null)
 
@@ -133,102 +134,100 @@ export default function Images() {
     return () => clearInterval(timer)
   }, [active, reload])
 
+  const wasActive = useRef(false)
+  useEffect(() => {
+    if (wasActive.current && !active) onChanged()
+    wasActive.current = active
+  }, [active, onChanged])
+
   async function act(path, options, confirmText) {
     if (confirmText && !window.confirm(confirmText)) return
     setActionError(null)
     try {
       await api(path, options)
       reload()
+      onChanged()
     } catch (err) {
       setActionError(err)
     }
   }
 
   if (loading && !data) return <Loading />
-  const activeAssets = (assets.data || []).filter((a) => a.is_active)
+  const activeAssets = assets.filter((a) => a.is_active)
 
   return (
-    <>
-      <header className="page-header">
-        <h1>Container-Images</h1>
-        <p className="muted">
-          Argos erzeugt für diese Images regelmäßig eine SBOM (mit Syft) und gleicht die enthaltenen Bibliotheken
-          mit den Meldungen ab. Die Images werden direkt aus der Registry gelesen, Docker ist dafür nicht nötig.
-        </p>
-      </header>
-      <ErrorBox error={error || assets.error} />
+    <div className="stack">
+      <p className="muted small">
+        Argos erzeugt für diese Images regelmäßig eine SBOM (mit Syft) und gleicht die enthaltenen Bibliotheken
+        mit den Meldungen ab. Die Images werden direkt aus der Registry gelesen, Docker ist dafür nicht nötig.
+      </p>
+      <ErrorBox error={error} />
+      {data && !data.credentials_supported && (
+        <div className="alert alert-warn">
+          Für private Registries fehlt <code>M3_CREDENTIALS_KEY</code> in der <code>.env</code> (mindestens 32 Zeichen).
+          Ohne den Schlüssel lassen sich nur öffentliche Images scannen.
+        </div>
+      )}
+      <AddImage assets={activeAssets} credentialsSupported={!!data?.credentials_supported} onDone={reload} />
 
-      <Card title="Image hinzufügen">
-        {data && !data.credentials_supported && (
-          <div className="alert alert-warn">
-            Für private Registries fehlt <code>M3_CREDENTIALS_KEY</code> in der <code>.env</code> (mindestens 32 Zeichen).
-            Ohne den Schlüssel lassen sich nur öffentliche Images scannen.
-          </div>
-        )}
-        <AddImage assets={activeAssets} credentialsSupported={!!data?.credentials_supported} onDone={reload} />
-      </Card>
-
-      <div className="spacer">
-        <Card title="Beobachtete Images">
-          <ErrorBox error={actionError} />
-          {items.length === 0 ? <Empty>Noch keine Images.</Empty> : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr><th>Image</th><th>System</th><th>Status</th><th className="num">Pakete</th><th>Prüfen</th><th>Zugang</th><th /></tr>
-                </thead>
-                <tbody>
-                  {items.map((item) => (
-                    <tr key={item.id} className={item.is_enabled ? '' : 'row-resolved'}>
-                      <td>
-                        <span className="mono">{item.image_ref}</span>
-                        {item.last_digest && <div className="muted small mono" title={item.last_digest}>{item.last_digest.slice(0, 19)}…</div>}
-                      </td>
-                      <td>{item.asset_name}<div className="muted small">{item.asset_key}{!item.asset_is_active && ' · deaktiviert'}</div></td>
-                      <td><StatusCell item={item} /></td>
-                      <td className="num">
-                        {item.active_packages}
-                        {item.last_result && <div className="muted small">{item.last_result.packages_matchable} abgleichbar</div>}
-                      </td>
-                      <td>
-                        <select value={item.scan_interval_hours} aria-label="Intervall"
-                                onChange={(e) => act(`/api/images/${item.id}`, { method: 'PATCH', body: { scan_interval_hours: Number(e.target.value) } })}>
-                          {!INTERVALS.some(([h]) => h === item.scan_interval_hours) && <option value={item.scan_interval_hours}>{intervalLabel(item.scan_interval_hours)}</option>}
-                          {INTERVALS.map(([h, text]) => <option key={h} value={h}>{text}</option>)}
-                        </select>
-                        {item.last_scanned_at && <div className="muted small">gescannt {formatDate(item.last_scanned_at)}</div>}
-                      </td>
-                      <td>
-                        {editing === item.id ? (
-                          <CredentialsEditor item={item} onCancel={() => setEditing(null)} onDone={() => { setEditing(null); reload() }} />
-                        ) : (
-                          <>
-                            {item.registry_username ? <>{item.registry_username}{item.has_password && ' · Passwort gespeichert'}</> : <span className="muted">öffentlich</span>}
-                            {data.credentials_supported && <div><button className="btn btn-small btn-ghost" onClick={() => setEditing(item.id)}>Ändern</button></div>}
-                          </>
-                        )}
-                      </td>
-                      <td className="actions">
-                        <button className="btn btn-small" disabled={!item.is_enabled || item.status === 'scanning'}
-                                onClick={() => act(`/api/images/${item.id}/scan`, { method: 'POST' })}>Jetzt scannen</button>
-                        <button className="btn btn-small"
-                                onClick={() => act(`/api/images/${item.id}`, { method: 'PATCH', body: { is_enabled: !item.is_enabled } })}>
-                          {item.is_enabled ? 'Pausieren' : 'Fortsetzen'}
-                        </button>
-                        <button className="btn btn-small btn-danger"
-                                onClick={() => act(`/api/images/${item.id}`, { method: 'DELETE' },
-                                  `${item.image_ref} nicht mehr beobachten? Die Pakete aus diesem Image werden deaktiviert, offene Treffer darauf schließt der nächste Lauf.`)}>
-                          Entfernen
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      </div>
-    </>
+      <h3>Beobachtete Images</h3>
+      <ErrorBox error={actionError} />
+      {items.length === 0 ? <Empty>Noch keine Images.</Empty> : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr><th>Image</th><th>System</th><th>Status</th><th className="num">Pakete</th><th>Prüfen</th><th>Zugang</th><th /></tr>
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <tr key={item.id} className={item.is_enabled ? '' : 'row-resolved'}>
+                  <td>
+                    <span className="mono">{item.image_ref}</span>
+                    {item.last_digest && <div className="muted small mono" title={item.last_digest}>{item.last_digest.slice(0, 19)}…</div>}
+                  </td>
+                  <td>{item.asset_name}<div className="muted small">{item.asset_key}{!item.asset_is_active && ' · deaktiviert'}</div></td>
+                  <td><StatusCell item={item} /></td>
+                  <td className="num">
+                    {item.active_packages}
+                    {item.last_result && <div className="muted small">{item.last_result.packages_matchable} abgleichbar</div>}
+                  </td>
+                  <td>
+                    <select value={item.scan_interval_hours} aria-label="Intervall"
+                            onChange={(e) => act(`/api/images/${item.id}`, { method: 'PATCH', body: { scan_interval_hours: Number(e.target.value) } })}>
+                      {!INTERVALS.some(([h]) => h === item.scan_interval_hours) && <option value={item.scan_interval_hours}>{intervalLabel(item.scan_interval_hours)}</option>}
+                      {INTERVALS.map(([h, text]) => <option key={h} value={h}>{text}</option>)}
+                    </select>
+                    {item.last_scanned_at && <div className="muted small">gescannt {formatDate(item.last_scanned_at)}</div>}
+                  </td>
+                  <td>
+                    {editing === item.id ? (
+                      <CredentialsEditor item={item} onCancel={() => setEditing(null)} onDone={() => { setEditing(null); reload() }} />
+                    ) : (
+                      <>
+                        {item.registry_username ? <>{item.registry_username}{item.has_password && ' · Passwort gespeichert'}</> : <span className="muted">öffentlich</span>}
+                        {data.credentials_supported && <div><button className="btn btn-small btn-ghost" onClick={() => setEditing(item.id)}>Ändern</button></div>}
+                      </>
+                    )}
+                  </td>
+                  <td className="actions">
+                    <button className="btn btn-small" disabled={!item.is_enabled || item.status === 'scanning'}
+                            onClick={() => act(`/api/images/${item.id}/scan`, { method: 'POST' })}>Jetzt scannen</button>
+                    <button className="btn btn-small"
+                            onClick={() => act(`/api/images/${item.id}`, { method: 'PATCH', body: { is_enabled: !item.is_enabled } })}>
+                      {item.is_enabled ? 'Pausieren' : 'Fortsetzen'}
+                    </button>
+                    <button className="btn btn-small btn-danger"
+                            onClick={() => act(`/api/images/${item.id}`, { method: 'DELETE' },
+                              `${item.image_ref} nicht mehr beobachten? Die Pakete aus diesem Image werden deaktiviert, offene Treffer darauf schließt der nächste Lauf.`)}>
+                      Entfernen
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   )
 }

@@ -228,6 +228,70 @@ def test_removed_asset_resolves_match(client, db):
     assert comp["is_active"] is False
 
 
+def test_activate_and_delete_assets(client, db):
+    """Aktivieren bringt Software und Treffer zurueck, Loeschen entfernt alles; aktive Assets sind geschuetzt."""
+    conn, _ = db
+
+    def asset(key):
+        return conn.execute("SELECT id, is_active FROM m3.assets WHERE asset_key = %s", (key,)).fetchone()
+
+    web = asset("web-01")["id"]                      # seit test_removed_asset_resolves_match deaktiviert
+    conn.execute("""INSERT INTO m3.sbom_components (asset_id, origin, component_type, name, product_norm, is_active)
+                    VALUES (%s, 'manual', 'application', 'Frueher entfernt', 'frueher', false)""", (web,))
+    r = client.post("/assets/activate", headers=H, json={"asset_ids": [web]}).json()
+    assert r == {"assets_activated": 1, "components_activated": 1, "asset_keys": ["web-01"]}
+    assert client.post("/assets/activate", headers=H, json={"asset_ids": [web]}).json()["assets_activated"] == 0
+    client.post("/run", headers=H)
+    assert findings(conn)["web-01"]["status"] == "open"
+
+    # von Hand deaktivieren und wieder aktivieren: dieselbe Software, Treffer zu und wieder auf
+    r = client.post("/assets/deactivate", headers=H, json={"asset_ids": [web]}).json()
+    assert r == {"assets_deactivated": 1, "components_deactivated": 1, "asset_keys": ["web-01"]}
+    assert client.post("/assets/deactivate", headers=H, json={"asset_ids": [web]}).json()["assets_deactivated"] == 0
+    client.post("/run", headers=H)
+    assert findings(conn, "findings_history")["web-01"]["resolved_reason"] == "asset_deactivated"
+    assert client.post("/assets/activate", headers=H, json={"asset_ids": [web]}).json()["components_activated"] == 1
+    client.post("/run", headers=H)
+    assert findings(conn)["web-01"]["status"] == "open"
+
+    # aktive Assets werden nie geloescht, auch nicht zusammen mit anderen
+    tmp = asset("tmp-01")["id"]
+    assert client.post("/assets/delete", headers=H, json={"asset_ids": [tmp, web]}).status_code == 409
+    assert asset("tmp-01") is not None
+
+    # mode=merge: nichts wird deaktiviert, weder Systeme noch Software
+    r = client.post("/import/assets?mode=merge", headers=H, files={"file": (
+        "i.csv", (HEADER + "new-01,Neu,server,1,false,Example,Produkt,1.0,application,\n"
+                  + "fw-01,Firewall Zentrale,firewall,5,true,Example,Zusatz,1.0,application,\n").encode(), "text/csv")})
+    assert r.status_code == 200, r.text
+    assert r.json()["assets_deactivated"] == 0 and r.json()["components_deactivated"] == 0
+    assert asset("web-01")["is_active"] and asset("fw-01")["is_active"]
+
+    # mode=delete: web-01 fehlt in der Datei und verschwindet samt Treffern, frueher deaktivierte bleiben
+    assert client.post("/import/assets?mode=quatsch", headers=H,
+                       files={"file": ("i.csv", CSV_V1.encode(), "text/csv")}).status_code == 422
+    match_ids = {r["id"] for r in conn.execute("""SELECT m.id FROM m3.matches m
+        JOIN m3.sbom_components c ON c.id = m.component_id WHERE c.asset_id = %s""", (web,)).fetchall()}
+    assert match_ids
+    without_web = "\n".join(l for l in CSV_V1.splitlines() if not l.startswith("web-01")) + "\n"
+    r = client.post("/import/assets?mode=delete", headers=H,
+                    files={"file": ("i.csv", without_web.encode(), "text/csv")}).json()
+    assert r["assets_deleted"] == 2 and r["assets_deactivated"] == 0          # web-01 und new-01
+    assert match_ids <= set(r["deleted_match_ids"])
+    assert asset("web-01") is None and asset("new-01") is None and asset("tmp-01") is not None
+    assert "web-01" not in findings(conn, "findings_history")
+
+    r = client.post("/assets/delete", headers=H, json={"asset_ids": [tmp, asset("tmp-02")["id"]]})
+    assert r.json()["assets_deleted"] == 2 and asset("tmp-01") is None
+    assert client.post("/run", headers=H).json()["failed"] == 0
+    # Ausgangszustand fuer die folgenden Tests: web-01 vorhanden, aber deaktiviert
+    upload(client, CSV_V1)
+    client.post("/run", headers=H)
+    upload(client, without_web)
+    client.post("/run", headers=H)
+    assert asset("web-01")["is_active"] is False
+
+
 def test_criticality_change_rescores_same_match(client, db):
     conn, _ = db
     before = findings(conn)["fw-01"]

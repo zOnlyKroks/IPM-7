@@ -151,7 +151,10 @@ Aufrufer sind nur n8n (`/run`, `/images/scan-due`) und M4 (Import, Fehlalarme, C
 |---|---|---|---|
 | GET | `/health` | Docker | Lebenszeichen, ohne Key |
 | POST | `/run` | n8n | Offene Meldungen abgleichen und bewerten |
-| POST | `/import/assets` | M4 | Inventar als CSV (vollständiger Schnappschuss) |
+| POST | `/import/assets?mode=...` | M4 | Inventar als CSV (`mode`: `deactivate` (Standard), `delete`, `merge`) |
+| POST | `/assets/activate` | M4 | Deaktivierte Assets wieder aktivieren, Body `{"asset_ids": [1, 2]}` |
+| POST | `/assets/deactivate` | M4 | Aktive Assets deaktivieren, gleicher Body |
+| POST | `/assets/delete` | M4 | Deaktivierte Assets endgültig löschen, gleicher Body (409, wenn eines aktiv ist) |
 | POST | `/import/sbom?asset_key=...` | M4 | CycloneDX-JSON (Syft) für ein Asset |
 | POST | `/suppressions` | M4 | Treffer als Fehlalarm markieren |
 | DELETE | `/suppressions/{id}` | M4 | Markierung aufheben (wird nur deaktiviert) |
@@ -192,7 +195,10 @@ bekannte Abweichungen wie „Apache Software Foundation“ -> `apache` stehen in
 Regeln:
 1. Zeilen mit gleichem `asset_key` müssen dieselben Asset-Angaben haben (Name, Typ, Kritikalität, ...).
 2. Je Asset jedes Produkt nur einmal (eine Version je Produkt).
-3. **Schnappschuss:** Assets und Software, die in der Datei fehlen, werden deaktiviert (nicht gelöscht).
+3. **Fehlendes** (aktive Assets und Software, die nicht in der Datei stehen) je nach `mode`:
+   `deactivate` (Standard) deaktiviert beides; `delete` löscht fehlende Assets endgültig samt Software, Treffern,
+   Fehlalarm-Markierungen und beobachteten Images (Software auf verbliebenen Assets wird nur deaktiviert);
+   `merge` lässt beides unverändert. Früher deaktivierte Assets werden in keinem Modus gelöscht.
    Eine geänderte Version wird an derselben Komponente aktualisiert, dadurch werden bestehende Treffer neu geprüft.
 4. Alles oder nichts: bei einem Fehler wird nichts gespeichert, die Antwort listet alle fehlerhaften Zeilen.
 

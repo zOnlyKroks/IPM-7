@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth } from '../auth.jsx'
+import ContainerImages from '../components/ContainerImages.jsx'
 import { Card, Empty, ErrorBox, Loading, RiskBadge, useApi } from '../components/ui.jsx'
 import { ASSET_TYPES, COLUMNS, checkInventory, parseCsv } from '../inventoryCsv.js'
 import { formatDate } from '../labels.js'
 
 // Zaehler aus den Antworten von M3 (Inventar- und SBOM-Import)
 const RESULT_LABELS = {
-  assets_created: 'Systeme neu', assets_updated: 'Systeme geändert', assets_deactivated: 'Systeme deaktiviert',
+  assets_created: 'Systeme neu', assets_updated: 'Systeme geändert', assets_deactivated: 'Systeme deaktiviert', assets_deleted: 'Systeme gelöscht',
   components_created: 'Software neu', components_updated: 'Software geändert', components_deactivated: 'Software deaktiviert',
   packages: 'Pakete in der SBOM', packages_matchable: 'davon abgleichbar', os_packages_not_matched: 'Betriebssystempakete (nicht abgeglichen)',
 }
@@ -84,7 +85,19 @@ function ColumnHelp() {
   )
 }
 
+// Was mit dem bisherigen Inventar passiert, das nicht in der Datei steht (m3_risk/README.md, Abschnitt 6)
+const IMPORT_MODES = [
+  ['merge', 'Ergänzen', 'Alles Bisherige bleibt aktiv. Neues kommt dazu, gleiche Kürzel werden aktualisiert.'],
+  ['deactivate', 'Altes deaktivieren', 'Nur die Datei gilt. Was darin fehlt, wird deaktiviert und lässt sich unten wieder aktivieren.'],
+  ['delete', 'Altes löschen', 'Nur die Datei gilt. Systeme, die darin fehlen, werden mit allen Treffern endgültig gelöscht.'],
+]
+
+function listNames(names) {
+  return `${names.slice(0, 15).join('\n')}${names.length > 15 ? '\n…' : ''}`
+}
+
 function CsvImport({ assets, onDone, onLookup }) {
+  const [mode, setMode] = useState(null)
   const [file, setFile] = useState(null)
   const [check, setCheck] = useState(null)
   const [preview, setPreview] = useState(null)
@@ -92,8 +105,10 @@ function CsvImport({ assets, onDone, onLookup }) {
   const [error, setError] = useState(null)
   const [result, setResult] = useState(null)
 
+  const needsMode = assets.some((a) => a.is_active)
+
   async function choose(f) {
-    setFile(f); setResult(null); setError(null); setCheck(null); setPreview(null)
+    setFile(f); setResult(null); setError(null); setCheck(null); setPreview(null); setMode(null)
     if (!f) return
     const parsed = parseCsv(await f.text())
     setPreview(parsed)
@@ -101,13 +116,13 @@ function CsvImport({ assets, onDone, onLookup }) {
   }
 
   async function submit() {
-    if (check.deactivated.length && !window.confirm(
-      `${check.deactivated.length} System(e) stehen nicht in der Datei und werden deaktiviert:\n\n`
-      + `${check.deactivated.slice(0, 15).join('\n')}${check.deactivated.length > 15 ? '\n…' : ''}\n\nTrotzdem importieren?`)) return
+    if (mode === 'delete' && check.missing.length && !window.confirm(
+      `${check.missing.length} System(e) werden mit allen Treffern endgültig gelöscht:\n\n`
+      + `${listNames(check.missing)}\n\nDas lässt sich nicht rückgängig machen. Fortfahren?`)) return
     setBusy(true); setError(null)
     try {
-      setResult(await upload('/api/inventory/assets', file, null))
-      setFile(null); setCheck(null); setPreview(null)
+      setResult(await upload('/api/inventory/assets', file, { mode: needsMode ? mode : 'deactivate' }))
+      setFile(null); setCheck(null); setPreview(null); setMode(null)
       onDone()
     } catch (err) {
       setError(err)
@@ -134,8 +149,8 @@ function CsvImport({ assets, onDone, onLookup }) {
       </p>
       <ColumnHelp />
       <div className="alert alert-info small">
-        Die Datei ist immer der <strong>vollständige Stand</strong>: Systeme und Software, die darin fehlen, werden deaktiviert
-        (nicht gelöscht). Für eine Änderung also die ganze Liste hochladen, nicht nur die neue Zeile.
+        Gibt es schon ein Inventar, fragt Argos vor dem Import, ob die Datei es <strong>ergänzen</strong> soll oder ob
+        alles, was darin fehlt, <strong>deaktiviert</strong> oder <strong>gelöscht</strong> wird.
       </div>
 
       <FileDrop accept=".csv,text/csv" file={file} onFile={choose} label="CSV-Datei wählen" />
@@ -152,8 +167,11 @@ function CsvImport({ assets, onDone, onLookup }) {
               <span><strong>{check.systemCount}</strong> Systeme mit <strong>{check.softwareCount}</strong> Software-Einträgen</span>
               {check.newSystems.length > 0 && <span className="tone-good">{check.newSystems.length} neu</span>}
               {check.keptSystems > 0 && <span>{check.keptSystems} werden aktualisiert</span>}
-              {check.deactivated.length > 0 && (
-                <span className="tone-bad" title={check.deactivated.join(', ')}>{check.deactivated.length} werden deaktiviert</span>
+              {check.missing.length > 0 && (
+                <span className={mode === 'merge' ? '' : 'tone-bad'} title={check.missing.join(', ')}>
+                  {check.missing.length} nicht in der Datei
+                  {mode && `, ${{ merge: 'bleiben aktiv', deactivate: 'werden deaktiviert', delete: 'werden gelöscht' }[mode]}`}
+                </span>
               )}
             </div>
           )}
@@ -170,8 +188,19 @@ function CsvImport({ assets, onDone, onLookup }) {
               {preview.records.length > 6 && <p className="muted small">… und {preview.records.length - 6} weitere Zeilen</p>}
             </div>
           )}
+          {needsMode && check.problems.length === 0 && (
+            <fieldset className="rule-block">
+              <legend>Was soll mit dem bisherigen Inventar passieren?</legend>
+              {IMPORT_MODES.map(([value, title, text]) => (
+                <label key={value} className="check">
+                  <input type="radio" name="import-mode" value={value} checked={mode === value} onChange={() => setMode(value)} />
+                  <span><strong>{title}</strong> <span className="muted small">{text}</span></span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           <div className="row">
-            <button className="btn btn-primary" onClick={submit} disabled={busy || check.problems.length > 0}>
+            <button className="btn btn-primary" onClick={submit} disabled={busy || check.problems.length > 0 || (needsMode && !mode)}>
               {busy ? 'Wird importiert …' : 'Importieren'}
             </button>
             <button className="btn btn-ghost" onClick={() => choose(null)}>Abbrechen</button>
@@ -225,7 +254,7 @@ function SbomImport({ assets, onDone }) {
         <em>axios 1.6.0</em> enthalten ist, und erkennt Lücken in dieser Bibliothek.
       </p>
       <p className="muted small">
-        Nur nötig für eigene Container (z. B. n8n, Grafana, PostgreSQL). Für Firewalls, Server-Betriebssysteme und Programme reicht die CSV. Automatisch und regelmäßig: <Link to="/images">Container-Images</Link>.
+        Nur nötig für eigene Container (z. B. n8n, Grafana, PostgreSQL). Für Firewalls, Server-Betriebssysteme und Programme reicht die CSV.
       </p>
       {containers.length === 0 ? (
         <div className="alert alert-info small">Zuerst das Inventar als CSV importieren: Eine SBOM gehört immer zu einem System daraus.</div>
@@ -262,6 +291,24 @@ function SbomImport({ assets, onDone }) {
       <ErrorBox error={error} />
       <ImportResult result={result} />
     </div>
+  )
+}
+
+// Zwei Wege zur SBOM: Argos scannt das Image selbst und regelmaessig, oder die Datei wird von Hand hochgeladen
+function ImagesTab({ assets, onDone }) {
+  const [mode, setMode] = useState('auto')
+  return (
+    <>
+      <div className="segmented" role="group" aria-label="Art der Erfassung">
+        <button type="button" aria-pressed={mode === 'auto'} className={mode === 'auto' ? 'active' : ''} onClick={() => setMode('auto')}>
+          Automatisch scannen
+        </button>
+        <button type="button" aria-pressed={mode === 'manual'} className={mode === 'manual' ? 'active' : ''} onClick={() => setMode('manual')}>
+          SBOM-Datei hochladen
+        </button>
+      </div>
+      {mode === 'auto' ? <ContainerImages assets={assets} onChanged={onDone} /> : <SbomImport assets={assets} onDone={onDone} />}
+    </>
   )
 }
 
@@ -378,15 +425,90 @@ function Suppressions() {
   )
 }
 
+// ---------------------------------------------------------------- Deaktivierte Systeme
+
+function InactiveAssets({ assets, onDone }) {
+  const { can } = useAuth()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+
+  async function act(action, list) {
+    if (action === 'delete' && !window.confirm(
+      `${list.length} System(e) mit Software, beobachteten Images und allen Treffern endgültig löschen?\n\n`
+      + `${listNames(list.map((a) => `${a.name} (${a.asset_key})`))}\n\nDas lässt sich nicht rückgängig machen.`)) return
+    setBusy(true); setError(null)
+    try {
+      await api(`/api/inventory/assets/${action}`, { method: 'POST', body: { asset_ids: list.map((a) => a.asset_id) } })
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+      onDone()
+    }
+  }
+
+  return (
+    <Card title={`Deaktivierte Systeme (${assets.length})`}>
+      <p className="muted small">
+        Diese Systeme werden nicht abgeglichen. Nach dem Aktivieren erscheinen ihre Treffer mit dem nächsten Lauf wieder.
+      </p>
+      <ErrorBox error={error} />
+      {can('admin') && assets.length > 1 && (
+        <div className="row">
+          <button className="btn btn-small" disabled={busy} onClick={() => act('activate', assets)}>Alle aktivieren</button>
+          <button className="btn btn-small btn-danger" disabled={busy} onClick={() => act('delete', assets)}>Alle löschen</button>
+        </div>
+      )}
+      <div className="table-wrap">
+        <table className="table">
+          <thead><tr><th>System</th><th>Typ</th><th>Software</th>{can('admin') && <th />}</tr></thead>
+          <tbody>
+            {assets.map((a) => (
+              <tr key={a.asset_id}>
+                <td>{a.name}<div className="muted small">{a.asset_key}{a.owner_team && ` · ${a.owner_team}`}</div></td>
+                <td>{ASSET_TYPES[a.asset_type] || a.asset_type}<div className="muted small">{a.environment}</div></td>
+                <td className="muted small">{(a.top_level_components || []).slice(0, 3).map((c) => `${c.name} ${c.version || ''}`).join(', ') || '–'}</td>
+                {can('admin') && (
+                  <td className="actions">
+                    <button className="btn btn-small" disabled={busy} onClick={() => act('activate', [a])}>Aktivieren</button>
+                    <button className="btn btn-small btn-danger" disabled={busy} onClick={() => act('delete', [a])}>Löschen</button>
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  )
+}
+
 // ---------------------------------------------------------------- Seite
 
 export default function Assets() {
   const { can } = useAuth()
   const { data, error, loading, reload } = useApi('/api/assets')
-  const [tab, setTab] = useState('csv')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState(params.get('tab') === 'sbom' ? 'sbom' : 'csv')
+  const [deactivating, setDeactivating] = useState(null)
+  const [actionError, setActionError] = useState(null)
+
+  async function deactivate(asset) {
+    setDeactivating(asset.asset_id); setActionError(null)
+    try {
+      await api('/api/inventory/assets/deactivate', { method: 'POST', body: { asset_ids: [asset.asset_id] } })
+    } catch (err) {
+      setActionError(err)
+    } finally {
+      setDeactivating(null)
+      reload()
+    }
+  }
+
   if (loading && !data) return <Loading />
   const assets = data || []
   const active = assets.filter((a) => a.is_active)
+  const inactive = assets.filter((a) => !a.is_active)
   const software = active.reduce((n, a) => n + Number(a.active_component_count || 0), 0)
   const affected = active.filter((a) => a.open_finding_count > 0).length
 
@@ -415,32 +537,35 @@ export default function Assets() {
               1. Systeme und Software (CSV)
             </button>
             <button role="tab" aria-selected={tab === 'sbom'} className={tab === 'sbom' ? 'active' : ''} onClick={() => setTab('sbom')}>
-              2. Container-Images (SBOM, optional)
+              2. Container-Images (optional)
             </button>
             <button role="tab" aria-selected={tab === 'cpe'} className={tab === 'cpe' ? 'active' : ''} onClick={() => setTab('cpe')}>
               Schreibweise nachschlagen (CPE)
             </button>
           </div>
           {tab === 'csv' && <CsvImport assets={assets} onDone={reload} onLookup={() => setTab('cpe')} />}
-          {tab === 'sbom' && <SbomImport assets={assets} onDone={reload} />}
+          {tab === 'sbom' && <ImagesTab assets={assets} onDone={reload} />}
           {tab === 'cpe' && <CpeSearch />}
         </Card>
       )}
 
+      <ErrorBox error={actionError} />
       {assets.length === 0 ? (
         <Empty>Noch kein Inventar importiert.{!can('admin') && ' Ein Administrator kann es hier hochladen.'}</Empty>
+      ) : active.length === 0 ? (
+        <Empty>Alle Systeme sind deaktiviert.</Empty>
       ) : (
         <div className="table-wrap">
           <table className="table">
             <thead>
-              <tr><th>System</th><th>Typ</th><th>Kritikalität</th><th>Internet</th><th>Software</th><th>Offene Treffer</th><th>Höchstes Risiko</th></tr>
+              <tr><th>System</th><th>Typ</th><th>Kritikalität</th><th>Internet</th><th>Software</th><th>Offene Treffer</th><th>Höchstes Risiko</th>{can('admin') && <th />}</tr>
             </thead>
             <tbody>
-              {assets.map((a) => (
-                <tr key={a.asset_id} className={a.is_active ? '' : 'row-resolved'}>
+              {active.map((a) => (
+                <tr key={a.asset_id}>
                   <td>
                     {a.name}
-                    <div className="muted small">{a.asset_key}{a.owner_team && ` · ${a.owner_team}`}{!a.is_active && ' · deaktiviert'}</div>
+                    <div className="muted small">{a.asset_key}{a.owner_team && ` · ${a.owner_team}`}</div>
                   </td>
                   <td>{ASSET_TYPES[a.asset_type] || a.asset_type}<div className="muted small">{a.environment}</div></td>
                   <td><span className={`crit crit-${a.criticality}`}>{a.criticality}</span> / 5</td>
@@ -455,12 +580,19 @@ export default function Assets() {
                   </td>
                   <td>{a.open_finding_count > 0 ? <Link to={`/findings?q=${encodeURIComponent(a.asset_key)}`}>{a.open_finding_count}</Link> : 0}</td>
                   <td>{a.highest_risk_level ? <RiskBadge level={a.highest_risk_level} /> : <span className="muted">–</span>}</td>
+                  {can('admin') && (
+                    <td className="actions">
+                      <button className="btn btn-small" disabled={deactivating !== null} onClick={() => deactivate(a)}>Deaktivieren</button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+
+      {inactive.length > 0 && <div className="spacer"><InactiveAssets assets={inactive} onDone={reload} /></div>}
 
       {can('analyst') && <div className="spacer"><Suppressions /></div>}
     </>

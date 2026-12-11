@@ -322,3 +322,31 @@ def test_image_update_audits_password_change_only_as_flag(client, admin, fake, d
 def test_images_admin_only(client, analyst):
     assert client.get("/api/images", headers=analyst).status_code == 403
     assert client.post("/api/images/7/scan", headers=analyst).status_code == 403
+
+
+# ---------------------------------------------------------------- Systeme aktivieren und loeschen
+
+def test_import_mode_activate_and_delete(client, admin, analyst, fake, db, data):
+    fake.responses[("POST", "/import/assets")] = httpx.Response(
+        200, json={"assets_deleted": 1, "deleted_match_ids": [data["match"]], "warnings": []})
+    db.execute("INSERT INTO m4.item_status (match_id, status) VALUES (%s, 'in_progress') "
+               "ON CONFLICT (match_id) DO NOTHING", (data["match"],))
+    csv = {"file": ("i.csv", b"asset_key\n", "text/csv")}
+    r = client.post("/api/inventory/assets?mode=delete", headers=admin, files=csv)
+    assert r.status_code == 200, r.text
+    assert "deleted_match_ids" not in r.json()
+    assert fake.last.url.params["mode"] == "delete"
+    assert db.execute("SELECT 1 FROM m4.item_status WHERE match_id = %s", (data["match"],)).fetchone() is None
+    client.post("/api/inventory/assets", headers=admin, files=csv)
+    assert fake.last.url.params["mode"] == "deactivate"
+    assert client.post("/api/inventory/assets?mode=x", headers=admin, files=csv).status_code == 422
+
+    for action, audit_action in (("activate", "update"), ("deactivate", "update"), ("delete", "delete")):
+        fake.responses[("POST", f"/assets/{action}")] = httpx.Response(200, json={"asset_keys": ["fw-01"]})
+        body = {"asset_ids": [1]}
+        assert client.post(f"/api/inventory/assets/{action}", headers=analyst, json=body).status_code == 403
+        r = client.post(f"/api/inventory/assets/{action}", headers=admin, json=body)
+        assert r.status_code == 200, r.text
+        assert json.loads(fake.last.content) == body
+        row = db.execute("SELECT action, details FROM m4.audit_log WHERE entity = 'asset' ORDER BY id DESC LIMIT 1").fetchone()
+        assert row["action"] == audit_action and row["details"]["asset_keys"] == ["fw-01"]

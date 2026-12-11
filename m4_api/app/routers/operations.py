@@ -5,6 +5,8 @@ Ins Audit-Log kommen nur Dateiname, Groesse und die Zaehler aus der Antwort, kei
 """
 from __future__ import annotations
 
+from typing import Literal
+
 import psycopg
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
@@ -30,19 +32,67 @@ def _counts(result: dict) -> dict:
     return {k: v for k, v in result.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
 
 
+def _forget_matches(conn: psycopg.Connection, result: dict) -> None:
+    """Bearbeitungsstatus zu Treffern entfernen, die M3 mit einem System geloescht hat (kein Fremdschluessel)."""
+    ids = result.pop("deleted_match_ids", None)
+    if ids:
+        conn.execute("DELETE FROM m4.item_status WHERE match_id = ANY(%s)", (ids,))
+
+
 # ---------------------------------------------------------------- Inventar-Upload
 
 @router.post("/inventory/assets")
-def upload_assets(request: Request, file: UploadFile = File(...), admin: dict = Depends(require_role("admin")),
+def upload_assets(request: Request, file: UploadFile = File(...),
+                  mode: Literal["merge", "deactivate", "delete"] = Query(default="deactivate"),
+                  admin: dict = Depends(require_role("admin")),
                   conn: psycopg.Connection = Depends(get_conn)) -> dict:
-    """Inventar als CSV (vollstaendiger Schnappschuss, Format: m3_risk/README.md Abschnitt 6)."""
+    """Inventar als CSV (Format: m3_risk/README.md Abschnitt 6). mode: was mit Systemen passiert, die darin fehlen."""
     data = _read_upload(file, config.MAX_CSV_BYTES)
-    response = services.m3("POST", "/import/assets",
+    response = services.m3("POST", "/import/assets", params={"mode": mode},
                            files={"file": (file.filename or "inventar.csv", data, file.content_type or "text/csv")})
     result = services.m3_json(response)
     with conn.transaction():
+        _forget_matches(conn, result)
         audit.write(conn, request, admin, "import", "inventory", "assets",
-                    {"file": file.filename, "bytes": len(data), **_counts(result)})
+                    {"file": file.filename, "bytes": len(data), "mode": mode, **_counts(result)})
+    return result
+
+
+class AssetIds(BaseModel):
+    asset_ids: list[int] = Field(min_length=1, max_length=10000)
+
+
+@router.post("/inventory/assets/activate")
+def activate_assets(body: AssetIds, request: Request, admin: dict = Depends(require_role("admin")),
+                    conn: psycopg.Connection = Depends(get_conn)) -> dict:
+    """Deaktivierte Systeme wieder aktivieren. Treffer erscheinen nach dem naechsten Lauf."""
+    result = services.m3_json(services.m3("POST", "/assets/activate", json=body.model_dump()))
+    with conn.transaction():
+        audit.write(conn, request, admin, "update", "asset", None,
+                    {"is_active": True, "asset_keys": result.get("asset_keys"), **_counts(result)})
+    return result
+
+
+@router.post("/inventory/assets/deactivate")
+def deactivate_assets(body: AssetIds, request: Request, admin: dict = Depends(require_role("admin")),
+                      conn: psycopg.Connection = Depends(get_conn)) -> dict:
+    """Aktive Systeme deaktivieren. Offene Treffer schliesst der naechste Lauf."""
+    result = services.m3_json(services.m3("POST", "/assets/deactivate", json=body.model_dump()))
+    with conn.transaction():
+        audit.write(conn, request, admin, "update", "asset", None,
+                    {"is_active": False, "asset_keys": result.get("asset_keys"), **_counts(result)})
+    return result
+
+
+@router.post("/inventory/assets/delete")
+def delete_assets(body: AssetIds, request: Request, admin: dict = Depends(require_role("admin")),
+                  conn: psycopg.Connection = Depends(get_conn)) -> dict:
+    """Deaktivierte Systeme endgueltig loeschen, samt Software und Treffern. Aktive lehnt M3 ab (409)."""
+    result = services.m3_json(services.m3("POST", "/assets/delete", json=body.model_dump()))
+    with conn.transaction():
+        _forget_matches(conn, result)
+        audit.write(conn, request, admin, "delete", "asset", None,
+                    {"asset_keys": result.get("asset_keys"), **_counts(result)})
     return result
 
 
