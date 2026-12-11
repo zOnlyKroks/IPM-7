@@ -18,7 +18,7 @@ NAMES = {'canonical_comparison', 'claim_value_text', 'find_relations_and_score',
          'article_input_type', 'find_clusters'}
 node = ast.parse(CODE.read_text(encoding='utf-8'))
 ns = dict(json=json, hashlib=hashlib, math=math, re=re, Any=Any, datetime=datetime,
-          EMBED_MODEL='bge-m3', EMBED_DIM=1024, CLUSTER_THRESHOLD=.82,
+          EMBED_MODEL='bge-m3', EMBED_DIM=1024, CLUSTER_THRESHOLD=.82, LLM_CLAIM_REVIEW=False, MAX_CLAIM_REVIEWS=0,
           CVE_RE=re.compile(r'\bCVE-[0-9]{4}-[0-9]{4,}\b', re.I),
           ENTITY_TYPES={'VENDOR','PRODUCT','VERSION','CVE','THREAT_ACTOR'})
 selected = ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)] +
@@ -35,6 +35,10 @@ class ComparisonDB:
     def execute(self, sql, args):
         if 'FROM m2.cluster_members' in sql:
             return Result(self.peers[args[0]])
+        # V1.4 checks for an existing comparison before writing one.
+        # These tests start with an empty contradictions table.
+        if 'FROM m2.contradictions' in sql:
+            return Result([])
         if 'INSERT INTO m2.contradictions' in sql:
             self.inserts.append(args); return Result([])
         raise AssertionError(sql)
@@ -113,9 +117,5 @@ class ReviewTests(unittest.TestCase):
         g=ns['article_input_type']
         self.assertEqual(g({'translation_status':'done','body_de':'text'}),'TRANSLATED_TEXT')
         self.assertEqual(g({'translation_status':'not_needed','body_de':'text'}),'ORIGINAL_TEXT')
-
-
-
-
 
 if __name__=='__main__': unittest.main()
